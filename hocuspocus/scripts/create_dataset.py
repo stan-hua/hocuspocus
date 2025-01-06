@@ -606,6 +606,7 @@ def generate_noisy_image(
 
     return image, metadata
 
+
 def generate_rayleigh_speckle_noise(image_shape, scale=1.0, epsilon=1e-6):
     """
     Generate Rayleigh speckle noise.
@@ -627,6 +628,7 @@ def generate_rayleigh_speckle_noise(image_shape, scale=1.0, epsilon=1e-6):
     noise = np.random.rayleigh(scale, size=image_shape)
     noise += epsilon
     return noise
+
 
 def create_speckle_noise_image(image, scale=1.0, blend_ratio=0.5):
     """
@@ -655,6 +657,7 @@ def create_speckle_noise_image(image, scale=1.0, blend_ratio=0.5):
     noisy_image = noisy_image * blend_ratio + image * (1 - blend_ratio)
     return noisy_image
 
+
 def convert_to_3_channel(image):
     """
     Convert a grayscale image to a 3-channel image by stacking.
@@ -670,6 +673,7 @@ def convert_to_3_channel(image):
         3-channel image.
     """
     return np.stack((image,)*3, axis=-1)
+
 
 def create_cone_mask(image_shape, cone_angle=np.pi/6):
     """
@@ -710,6 +714,7 @@ def create_cone_mask(image_shape, cone_angle=np.pi/6):
 
     return mask
 
+
 def apply_conical_mask(image, **kwargs):
     """
     Apply a conical mask to an image.
@@ -730,6 +735,7 @@ def apply_conical_mask(image, **kwargs):
     mask = create_cone_mask(image.shape[:2], **kwargs)
     masked_image[mask] = image[mask]
     return masked_image
+
 
 def zoomout_image(image, scale=1):
     """
