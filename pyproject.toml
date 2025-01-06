@@ -1,0 +1,27 @@
+[project]
+name = "hocuspocus"
+version = "0.0.1"
+authors = [
+  { name="Stanley Hua", email="stanley.z.hua@gmail.com" },
+]
+description = "An out-of-distribution (OOD) detection dataset for point-of-care ultrasound (POCUS)"
+readme = "README.md"
+requires-python = ">=3.8"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+
+[project.urls]
+Homepage = "https://github.com/stan-hua/hocuspocus"
+Issues = "https://github.com/stan-hua/hocuspocus/issues"
+
+[project.dependencies]
+numpy = ">=1.19.2"
+torch = ">=1.7.1"
+torchvision = ">=0.8.2"
+
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
