@@ -9,6 +9,8 @@ import os
 
 # Non-standard libraries
 import pandas as pd
+import torch
+import torchvision.transforms.v2 as T
 from torch.utils.data import DataLoader, Dataset
 from torchvision.io import read_image, ImageReadMode
 
@@ -44,6 +46,8 @@ class HocusPocusRealDataset(Dataset):
             load_image_func=None,
             load_image_kwargs=None,
             img_mode=3,
+            img_size=(224, 224),
+            scale=True,
             **metadata_kwargs
         ):
         """
@@ -63,7 +67,10 @@ class HocusPocusRealDataset(Dataset):
             Keyword arguments to pass to `load_image_func`
         img_mode : int, optional
             Number of channels in the image, by default 3
-        
+        img_size : tuple, optional
+            Size to resize each image, by default (224, 224)
+        scale : bool, optional
+            If True, scale to float, by default True
         **metadata_kwargs : Any
             Additional keyword arguments to pass to `load_real_metadata`, which
             includes split, include_views, exclude_views, and peds_only
@@ -71,7 +78,9 @@ class HocusPocusRealDataset(Dataset):
         self.load_image_func = load_image_func
         self.load_image_kwargs = load_image_kwargs or {}
         self.img_mode = img_mode
-        self.transform = transform
+
+        # Prepare transforms
+        self.transform = prepare_transforms({"transform": transform, "img_size": img_size, "scale": scale})
 
         # If no custom function is provided, use torchvision's read_image
         if self.load_image_func is None:
@@ -107,15 +116,23 @@ class HocusPocusRealDataset(Dataset):
         img_path = os.path.join(constants.CLEAN_DATA_DIR, row["path"])
         ret["img"] = self.load_image_func(img_path, **self.load_image_kwargs)
 
+        # Transform the foreground image
+        if self.transform is not None:
+            ret["img"] = self.transform(ret["img"])
+
         # Load background image, if specified and available
         if self.separate_background:
             background_path = row["background_path"]
+            # CASE 1: Background exists
             if background_path is not None:
                 ret["background_img"] = self.load_image_func(background_path, **self.load_image_kwargs)
-
-        # Transform only the foreground image
-        if self.transform:
-            ret["img"] = self.transform(ret["img"])
+            # CASE 2: Background doesn't exist, so add stand-in
+            else:
+                ret["background_img"] = torch.zeros_like(ret["img"])
+            
+            # Transform background too
+            if self.transform is not None:
+                ret["background_img"] = self.transform(ret["background_img"])
 
         return ret
 
@@ -146,6 +163,8 @@ class HocusPocusNoiseDataset(Dataset):
             load_image_func=None,
             load_image_kwargs=None,
             img_mode=3,
+            img_size=(224, 224),
+            scale=True,
             **metadata_kwargs
         ):
         """
@@ -162,6 +181,10 @@ class HocusPocusNoiseDataset(Dataset):
             Keyword arguments to pass to `load_image_func`
         img_mode : int, optional
             Number of channels in the image, by default 3
+        img_size : tuple, optional
+            Size to resize each image, by default (224, 224)
+        scale : bool, optional
+            If True, scale to float, by default True
         **metadata_kwargs : Any
             Additional keyword arguments to pass to `load_noise_metadata`, which
             includes split
@@ -169,7 +192,9 @@ class HocusPocusNoiseDataset(Dataset):
         self.load_image_func = load_image_func
         self.load_image_kwargs = load_image_kwargs or {}
         self.img_mode = img_mode
-        self.transform = transform
+
+        # Prepare transforms
+        self.transform = prepare_transforms({"transform": transform, "img_size": img_size, "scale": scale})
 
         # If no custom function is provided, use torchvision's read_image
         if self.load_image_func is None:
@@ -202,7 +227,7 @@ class HocusPocusNoiseDataset(Dataset):
         ret["img"] = self.load_image_func(img_path, **self.load_image_kwargs)
 
         # Transform only the foreground image
-        if self.transform:
+        if self.transform is not None:
             ret["img"] = self.transform(ret["img"])
 
         return ret
@@ -301,3 +326,34 @@ def load_noise_metadata(split=None):
         df_metadata = df_metadata[df_metadata["split"] == split]
 
     return df_metadata
+
+
+def prepare_transforms(hparams):
+    """
+    Prepare image transforms based on hyperparameters.
+
+    Parameters
+    ----------
+    hparams : dict
+        Hyperparameters containing the following (optional) keys:
+        - "transform: torchvision.transforms
+            Transform to apply to the image
+        - "img_size": int or tuple of int
+            Size of image to resize to.
+        - "scale": bool
+            If True, scale the image to [0, 1] range.
+
+    Returns
+    -------
+    transforms : torchvision.transforms.Compose
+        Composition of transforms to apply to the image.
+    """
+    # Prepare transforms
+    transform = hparams.get("transform")
+    transforms = [transform] if transform is not None else []
+    if hparams.get("img_size") is not None:
+        transforms.append(T.Resize(hparams["img_size"]))
+    if hparams.get("scale"):
+        transforms.append(T.ToDtype(torch.float32, scale=True))
+    transforms = T.Compose(transforms)
+    return transforms

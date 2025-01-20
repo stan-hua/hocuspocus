@@ -21,6 +21,7 @@ Issues = "https://github.com/stan-hua/hocuspocus/issues"
 numpy = ">=1.19.2"
 torch = ">=1.7.1"
 torchvision = ">=0.8.2"
+ultraml = "*"
 
 [build-system]
 requires = ["setuptools", "wheel"]
