@@ -5,6 +5,7 @@ Description: Contains implementations of sampling methods
 """
 
 # Standard libraries
+import itertools
 from typing import Callable
 
 # Non-standard libraries
@@ -104,14 +105,83 @@ class ImbalancedDatasetSampler(torch.utils.data.sampler.Sampler):
         return self.num_samples
 
 
-class InfiniteDatasetSampler(torch.utils.data.sampler.RandomSampler):
+# NOTE: Modified from https://mmdetection.readthedocs.io/en/v2.18.1/_modules/mmdet/datasets/samplers/infinite_sampler.html
+class InfiniteBatchSampler(torch.utils.data.sampler.Sampler):
     """
-    InfiniteDatasetSampler
+    Similar to `BatchSampler` warping a `DistributedSampler. It is designed
+    iteration-based runners like `IterBasedRunner` and yields a mini-batch
+    indices each time.
 
-    Note
-    ----
-    A simple wrapper around torch.utils.data.sampler.RandomSampler that specifies
-    sampling with replacement.
+    The implementation logic is referred to
+    https://github.com/facebookresearch/detectron2/blob/main/detectron2/data/samplers/grouped_batch_sampler.py
     """
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs, replacement=True)
+
+    def __init__(
+            self,
+            dataset,
+            batch_size=1,
+            world_size=1,
+            rank=0,
+            seed=0,
+            shuffle=True,
+        ):
+        """
+        Parameters
+        ----------
+        dataset : object
+            The dataset.
+        batch_size : int
+            When model is `DistributedDataParallel`, it is the number of training samples on each GPU.
+            When model is `DataParallel`, it is `num_gpus * samples_per_gpu`. Default: 1.
+        world_size : int, optional
+            Number of processes participating in distributed training. Default: 1.
+        rank : int, optional
+            Rank of current process. Default: 0.
+        seed : int
+            Random seed. Default: 0.
+        shuffle : bool
+            Whether to shuffle the dataset or not. Default: True.
+        """
+        self.rank = rank
+        self.world_size = world_size
+        self.dataset = dataset
+        self.batch_size = batch_size
+        self.seed = seed if seed is not None else 0
+        self.shuffle = shuffle
+        self.size = len(dataset)
+        self.indices = self._indices_of_rank()
+
+    def _infinite_indices(self):
+        """
+        Infinitely yield a sequence of indices.
+        """
+        g = torch.Generator()
+        g.manual_seed(self.seed)
+        while True:
+            if self.shuffle:
+                yield from torch.randperm(self.size, generator=g).tolist()
+
+            else:
+                yield from torch.arange(self.size).tolist()
+
+    def _indices_of_rank(self):
+        """
+        Slice the infinite indices by rank.
+        """
+        yield from itertools.islice(self._infinite_indices(), self.rank, None,
+                                    self.world_size)
+
+    def __iter__(self):
+        # once batch size is reached, yield the indices
+        batch_buffer = []
+        for idx in self.indices:
+            batch_buffer.append(idx)
+            if len(batch_buffer) == self.batch_size:
+                yield batch_buffer
+                batch_buffer = []
+
+    def __len__(self):
+        """
+        Length of base dataset.
+        """
+        return self.size
