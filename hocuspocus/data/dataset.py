@@ -4,10 +4,13 @@ dataset.py
 Description: Contains dataset class for loading and preprocessing data.
 """
 
+# Standard libraries
+import os
+
 # Non-standard libraries
 import pandas as pd
 from torch.utils.data import DataLoader, Dataset
-from torchvision.io import read_image
+from torchvision.io import read_image, ImageReadMode
 
 # Custom libraries
 import constants
@@ -16,10 +19,7 @@ import constants
 ################################################################################
 #                                  Constants                                   #
 ################################################################################
-MAP_IMG_MODE = {
-    1: "GRAY",
-    3: "RGB",
-}
+MAP_IMG_MODE = {1: ImageReadMode.GRAY, 3: ImageReadMode.RGB}
 
 
 ################################################################################
@@ -40,7 +40,7 @@ class HocusPocusRealDataset(Dataset):
     def __init__(
             self,
             transform=None,
-            separate_background=False,
+            separate_background=True,
             load_image_func=None,
             load_image_kwargs=None,
             img_mode=3,
@@ -68,7 +68,6 @@ class HocusPocusRealDataset(Dataset):
             Additional keyword arguments to pass to `load_real_metadata`, which
             includes split, include_views, exclude_views, and peds_only
         """
-        self.hparams = hparams
         self.load_image_func = load_image_func
         self.load_image_kwargs = load_image_kwargs or {}
         self.img_mode = img_mode
@@ -112,7 +111,7 @@ class HocusPocusRealDataset(Dataset):
         if self.separate_background:
             background_path = row["background_path"]
             if background_path is not None:
-                ret["background_img"] = load_func(background_path, **load_kwargs)
+                ret["background_img"] = self.load_image_func(background_path, **self.load_image_kwargs)
 
         # Transform only the foreground image
         if self.transform:
@@ -167,7 +166,6 @@ class HocusPocusNoiseDataset(Dataset):
             Additional keyword arguments to pass to `load_noise_metadata`, which
             includes split
         """
-        self.hparams = hparams
         self.load_image_func = load_image_func
         self.load_image_kwargs = load_image_kwargs or {}
         self.img_mode = img_mode
