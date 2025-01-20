@@ -218,7 +218,6 @@ class HocusPocusNoiseDataset(Dataset):
         # Package return
         ret = {
             "id": row["id"],
-            "video_id": row["video_id"],
             "img": None,
         }
 
