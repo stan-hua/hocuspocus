@@ -23,6 +23,7 @@ import os
 import random
 import shutil
 from itertools import product
+from glob import glob
 
 # Non-standard libraries
 import cv2
@@ -211,6 +212,23 @@ def pocus_filter_duplicate_views(df):
     return df[df["view"] == chosen_view].iloc[[0]]
 
 
+def download_pocus_quality():
+    """
+    Print out location to save manually downloaded US Enhance dataset
+    """
+    # Create save directory for US Enhance
+    save_dir = constants.DATASET_TO_DIR["clean"]["pocus_quality"]
+    img_dir = os.path.join(save_dir, "images")
+    os.makedirs(img_dir, exist_ok=True)
+
+    # Print save directory
+    if not os.listdir(img_dir):
+        raise NotImplementedError(
+            f"Please download the dataset and extract the sub-folder (e.g., breast, carotid) to `{img_dir}`\n"
+            "\tDownload Can Be Found: https://ultrasoundenhance2023.grand-challenge.org/ultrasoundenhance2023/"
+        )
+
+
 ################################################################################
 #                    Processing Functions (Video Datasets)                     #
 ################################################################################
@@ -299,8 +317,9 @@ def process_pocus_atlas_dataset(
             )
         frames_paths, background_save_path = ultraml.convert_video_to_frames(
             local_path, curr_video_subdir, f"{video_idx}-",
-            background_save_path=background_save_path,
             overwrite=overwrite,
+            background_save_path=background_save_path,
+            extract_beamform=extract_background,
         )
         num_frames = len(frames_paths)
 
@@ -335,7 +354,7 @@ def process_pocus_atlas_dataset(
     df_new_metadata = pd.DataFrame(accum_metadata)
 
     # Assign OOD splits
-    df_new_metadata = assign_ood_splits(df_new_metadata, test_split=0.5, val_split=0.25)
+    df_new_metadata = assign_ood_splits(df_new_metadata, group_col="video_id", test_split=0.5, val_split=0.25)
 
     # Save table
     df_new_metadata.to_csv(os.path.join(metadata_subdir, f"metadata.csv"), index=False)
@@ -352,6 +371,61 @@ def process_pocus_atlas_dataset(
         }
     )
     print(f"[{dataset_name}] Dataset creation started...DONE")
+
+
+################################################################################
+#                        Create POCUS Quality Metadata                         #
+################################################################################
+def create_pocus_quality_metadata(save_dir=None):
+    """
+    Create POCUS OOD quality metadata
+
+    Parameters
+    ----------
+    save_dir : str, optional
+        Directory to save metadata in
+    """
+    # Get save directory for US Enhance
+    save_dir = constants.DATASET_TO_DIR["clean"]["pocus_quality"]
+    img_dir = os.path.join(save_dir, "images")
+    metadata_dir = os.path.join(save_dir, "metadata")
+
+    # Check that it exists
+    assert os.path.exists(img_dir) and os.listdir(img_dir), "[POCUS Quality] USEnhance data is not yet downloaded!"
+
+    # Create metadata using image directory
+    img_paths = glob(os.path.join(img_dir, "*", "*", "*.png"))
+    accum_data = []
+    for img_path in tqdm(img_paths):
+        base_path = img_path.split(img_dir + os.sep)[-1]
+        # Use filename as the patient ID
+        patient_id = os.path.basename(base_path).split(".png")[0]
+        # The first sub-dir is the organ/view (i.e., breast), the second is the image quality
+        dir_path = os.path.dirname(base_path)
+        dir_path_components = os.path.split(dir_path)
+        assert len(dir_path_components) == 2, f"[POCUS Quality] Unexpected directory structure! Expected `[organ]/[quality]/*.png`. Found {base_path}"
+        view, quality = dir_path_components
+        # Create unique image ID from video ID and image quality
+        image_id = f"{patient_id}-" + ("0" if quality == "low_quality" else "1")
+        accum_data.append({
+            "id": image_id,
+            "patient_id": patient_id,
+            "view": view,
+            "quality": quality,
+            "path": remove_home_dir(img_path),
+        })
+
+    # Assert image IDs are unique
+    df_metadata = pd.DataFrame(accum_data)
+    assert df_metadata["id"].nunique() == len(df_metadata), "[POCUS Quality] Unexpected error! Found duplicate image IDs..."
+
+    # Assign OOD splits
+    df_metadata = assign_ood_splits(df_metadata, group_col="patient_id", test_split=0.5, val_split=0.25)
+    df_metadata = df_metadata.sort_values(by=["patient_id", "id"])
+
+    # Save metadata
+    df_metadata.to_csv(os.path.join(metadata_dir, "metadata.csv"), index=False)
+    print(f"[POCUS Quality] Dataset creation started...DONE")
 
 
 ################################################################################
@@ -841,7 +915,7 @@ def remove_home_dir(path):
 ################################################################################
 #                          Metadata Helper Functions                           #
 ################################################################################
-def assign_ood_splits(df_metadata, test_split=0.5, val_split=0.25):
+def assign_ood_splits(df_metadata, group_col="video_id", test_split=0.5, val_split=0.25):
     """
     Assigns out-of-distribution (OOD) splits for the dataset into training,
     validation, and test sets based on specified proportions.
@@ -851,6 +925,9 @@ def assign_ood_splits(df_metadata, test_split=0.5, val_split=0.25):
     df_metadata : pd.DataFrame
         The metadata dataframe containing information about the dataset,
         including a 'video_id' column for identification.
+    group_col : str, optional
+        Name of column to identify a group of images to keep together, by default
+        "video_id"
     test_split : float, optional
         The proportion of the dataset to be used for the test set, by default 0.5.
     val_split : float, optional
@@ -867,8 +944,6 @@ def assign_ood_splits(df_metadata, test_split=0.5, val_split=0.25):
     -----
     - If a 'label' column is not present in the dataframe, a temporary one is
       added to facilitate splitting and removed afterwards.
-    - The splitting is performed based on 'video_id' to ensure that all frames
-      from the same video are in the same split.
     """
     print(f"[OOD Dataset] Assigning splits (Val: {val_split}, Test: {test_split})...")
 
@@ -882,7 +957,7 @@ def assign_ood_splits(df_metadata, test_split=0.5, val_split=0.25):
     # Set aside data for evaluation
     df_metadata = assign_split_table(
         df_metadata, other_split="ood_test", train_split=(1-test_split),
-        id_col="video_id", overwrite=True,
+        id_col=group_col, overwrite=True,
     )
     test_mask = df_metadata["split"] == "ood_test"
     df_test, df_train_val = df_metadata[test_mask], df_metadata[~test_mask]
@@ -893,10 +968,10 @@ def assign_ood_splits(df_metadata, test_split=0.5, val_split=0.25):
     # Set aside data for validation and for training
     df_train_val = assign_split_table(
         df_train_val, other_split="ood_val", train_split=train_split,
-        id_col="video_id", overwrite=True,
+        id_col=group_col, overwrite=True,
     )
     val_mask = df_train_val["split"] == "ood_val"
-    df_val, df_train = df_train_val[val_mask], df_train_val[~val_mask]
+    df_val, df_train = df_train_val[val_mask].copy(), df_train_val[~val_mask].copy()
 
     # Rename training split to "ood_train"
     df_train["split"] = "ood_train"
