@@ -103,13 +103,14 @@ class HocusPocusAtlasDataset(Dataset):
 
 
     def __getitem__(self, idx):
-        row = self.df_metadata.iloc[idx]
+        row = self.df_metadata.iloc[idx].to_dict()
         # Package return
         ret = {
             "id": row["id"],
             "video_id": row["video_id"],
             "img": None,
             "background_img": None,
+            "label": row["view"],
         }
 
         # Load image
@@ -148,6 +149,10 @@ class HocusPocusAtlasDataset(Dataset):
         return self.df_metadata["view"].tolist()
 
 
+    def get_metadata(self):
+        return self.df_metadata
+
+
 class HocusPocusQualityDataset(Dataset):
     f"""
     HocusPocusQualityDataset class.
@@ -174,9 +179,6 @@ class HocusPocusQualityDataset(Dataset):
         ----------
         transform : torchvision.transforms, optional
             Image transforms, by default None
-        separate_background : bool, optional
-            If True, return image foreground and extracted background separately.
-            Otherwise, return the original image with
         load_image_kwargs : dict, optional
             Keyword arguments to pass to `load_image_func`
         img_mode : int, optional
@@ -203,8 +205,6 @@ class HocusPocusQualityDataset(Dataset):
         else:
             assert callable(self.load_image_func), "Invalid `load_image_func`! Must be a callable function."
 
-        self.separate_background = separate_background
-
         # Load metadata
         self.df_metadata = load_quality_metadata(**metadata_kwargs)
 
@@ -219,6 +219,8 @@ class HocusPocusQualityDataset(Dataset):
         ret = {
             "id": row["id"],
             "img": None,
+            "label": row["view"],
+            "quality": row["quality"],
         }
 
         # Load image
@@ -241,6 +243,10 @@ class HocusPocusQualityDataset(Dataset):
         This may be needed, if you're doing stochastic sampling from the dataset
         """
         return self.df_metadata["view"].tolist()
+
+
+    def get_metadata(self):
+        return self.df_metadata
 
 
 class HocusPocusNoiseDataset(Dataset):
@@ -312,6 +318,7 @@ class HocusPocusNoiseDataset(Dataset):
         ret = {
             "id": row["id"],
             "img": None,
+            "label": row["view"],
         }
 
         # Load image
@@ -336,15 +343,142 @@ class HocusPocusNoiseDataset(Dataset):
         return self.df_metadata["view"].tolist()
 
 
+    def get_metadata(self):
+        return self.df_metadata
+
+
+class _MetaDataset(type):
+    def __call__(cls, dataset_name, *args, **kwargs):
+        name_to_class = {
+            "atlas": HocusPocusAtlasDataset,
+            "quality": HocusPocusQualityDataset,
+            "noise": HocusPocusNoiseDataset,
+        }
+        return name_to_class[dataset_name](*args, **kwargs)
+
+
+class HocusPocusDataset(metaclass=_MetaDataset):
+    """
+    HocusPocusDataset class.
+
+    Parameters
+    ----------
+    dataset_name : str
+        Name of dataset (atlas, quality, noise)
+    split : str, optional
+        If one of ('ood_train', 'ood_val', 'ood_test') provided, only sample
+        from those. Otherwise, uses data from all splits
+    transform : torchvision.transforms, optional
+        Image transforms, by default None
+    load_image_func : Callable, optional
+        If provided, use this function to load the image given the image path.
+        Otherwise, load using torchvision.io
+    load_image_kwargs : dict, optional
+        Keyword arguments to pass to `load_image_func`
+    img_mode : int, optional
+        Number of channels in the image, by default 3
+    img_size : tuple, optional
+        Size to resize each image, by default (224, 224)
+    scale : bool, optional
+        If True, scale to float, by default True
+    *args : Any
+        Additional positional arguments to pass to the specific dataset class.
+    **kwargs : Any
+        Additional keyword arguments to pass to the specific dataset class.
+
+    Parameters (Atlas)
+    ------------------
+    separate_background : bool, optional
+        If True, return image foreground and extracted background separately.
+        Otherwise, return the original image with the background, by default True
+    include_views : list, optional
+        Whitelist of views whose images are included, by default None
+    exclude_views : list, optional
+        Blacklist of views whose images are excluded, by default None
+    peds_only : bool, optional
+        If True, only include pediatric views, by default False
+
+    Parameters (Quality)
+    --------------------
+    include_views : list, optional
+        Whitelist of views whose images are included, by default None
+    exclude_views : list, optional
+        Blacklist of views whose images are excluded, by default None
+    """
+    pass
+
+
+################################################################################
+#                                Data Download                                 #
+################################################################################
+def download_hocuspocus(dataset_name="atlas"):
+    """
+    Download a specific HocusPOCUS dataset
+    """
+    try:
+        from torchvision.datasets.utils import download_url, extract_archive
+
+        # Download and extract zip files
+        download_and_extract_archive(
+            url=constants.DATASET_INFO[dataset_name]["url"],
+            download_root=constants.DATA_DIR,
+            filename=constants.DATASET_INFO[dataset_name]["filename"],
+            md5=constants.DATASET_INFO[dataset_name]["md5"],
+        )
+    except:
+        raise RuntimeError(
+f"""
+Automatic download failed! Please download `{dataset_name}` data file manually.
+1. Navigate to the Zenodo repository
+    {os.path.basename(constants.DATASET_INFO[dataset_name]["url"])}
+2. Download the zip file from the Zenodo repository or its Zenodo data link: 
+    {constants.DATASET_INFO[dataset_name]["url"]}
+3. [Optional] Verify the MD5: 
+    {constants.DATASET_INFO[dataset_name]["md5"]}
+4. Extract the zip file to your HocusPOCUS root folder: 
+    {constants.DATA_DIR}
+"""
+        )
+
+
 ################################################################################
 #                               Helper Functions                               #
 ################################################################################
+def load_hocuspocus_metadata(dataset_name, *args, **kwargs):
+    """
+    Load metadata for a specific HocusPOCUS dataset.
+
+    Parameters
+    ----------
+    dataset_name : str
+        Name of the HocusPOCUS dataset to load metadata for.
+        One of ("atlas", "quality", "noise").
+    *args : Any
+        Additional positional arguments to pass to the specific metadata loading
+        function.
+    **kwargs : Any
+        Additional keyword arguments to pass to the specific metadata loading
+        function.
+
+    Returns
+    -------
+    pd.DataFrame
+        Metadata table for the specified dataset.
+    """
+    name_to_func = {
+        "atlas": load_atlas_metadata,
+        "quality": load_quality_metadata,
+        "noise": load_noise_metadata,
+    }
+    return name_to_func[dataset_name](*args, **kwargs)
+
+
 def load_atlas_metadata(
         split=None,
         include_views=None,
         exclude_views=None,
         peds_only=False,
-        separate_background=False,
+        separate_background=True,
     ):
     """
     Load metadata for HocusPocus Atlas dataset.
@@ -371,6 +505,11 @@ def load_atlas_metadata(
     # Get metadata file
     df_metadata = pd.read_csv(os.path.join(data_dir, "metadata", "metadata.csv"))
 
+    # Prepend data directory
+    df_metadata["path"] = df_metadata["path"].apply(
+        lambda x: os.path.join(constants.CLEAN_DATA_DIR, x)
+    )
+
     # Filter for the split if specified
     if split:
         assert split in ["ood_train", "ood_val", "ood_test"], f"Invalid `split` ({split})! Must be one of (ood_train, ood_val, ood_test)"
@@ -394,28 +533,6 @@ def load_atlas_metadata(
         )
         mask = ~df_metadata["background_removed"]
         df_metadata.loc[mask, "background_path"] = None
-
-    return df_metadata
-
-
-def load_noise_metadata(split=None):
-    """
-    Load metadata for HocusPocus Noise dataset.
-
-    Parameters
-    ----------
-    split : str, optional
-        If one of ('ood_train', 'ood_val', 'ood_test') provided, only sample
-        from those. Otherwise, uses data from all splits
-    """
-    # Get metadata file
-    data_dir = constants.DATASET_TO_DIR["clean"]["pocus_noise"]
-    df_metadata = pd.read_csv(os.path.join(data_dir, "metadata", "metadata.csv"))
-
-    # Filter for the split if specified
-    if split:
-        assert split in ["ood_train", "ood_val", "ood_test"], f"Invalid `split` ({split})! Must be one of (ood_train, ood_val, ood_test)"
-        df_metadata = df_metadata[df_metadata["split"] == split]
 
     return df_metadata
 
@@ -449,6 +566,11 @@ def load_quality_metadata(
     # Get metadata file
     df_metadata = pd.read_csv(os.path.join(data_dir, "metadata", "metadata.csv"))
 
+    # Prepend data directory
+    df_metadata["path"] = df_metadata["path"].apply(
+        lambda x: os.path.join(constants.CLEAN_DATA_DIR, x)
+    )
+
     # Filter for the split if specified
     if split:
         assert split in ["ood_train", "ood_val", "ood_test"], f"Invalid `split` ({split})! Must be one of (ood_train, ood_val, ood_test)"
@@ -458,6 +580,33 @@ def load_quality_metadata(
     df_metadata = df_metadata[df_metadata["view"].isin(include_views)]
     if exclude_views:
         df_metadata = df_metadata[~df_metadata["view"].isin(exclude_views)]
+
+    return df_metadata
+
+
+def load_noise_metadata(split=None):
+    """
+    Load metadata for HocusPocus Noise dataset.
+
+    Parameters
+    ----------
+    split : str, optional
+        If one of ('ood_train', 'ood_val', 'ood_test') provided, only sample
+        from those. Otherwise, uses data from all splits
+    """
+    # Get metadata file
+    data_dir = constants.DATASET_TO_DIR["clean"]["pocus_noise"]
+    df_metadata = pd.read_csv(os.path.join(data_dir, "metadata", "metadata.csv"))
+
+    # Prepend data directory
+    df_metadata["path"] = df_metadata["path"].apply(
+        lambda x: os.path.join(constants.CLEAN_DATA_DIR, x)
+    )
+
+    # Filter for the split if specified
+    if split:
+        assert split in ["ood_train", "ood_val", "ood_test"], f"Invalid `split` ({split})! Must be one of (ood_train, ood_val, ood_test)"
+        df_metadata = df_metadata[df_metadata["split"] == split]
 
     return df_metadata
 

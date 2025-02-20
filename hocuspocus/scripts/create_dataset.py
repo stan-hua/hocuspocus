@@ -320,6 +320,7 @@ def process_pocus_atlas_dataset(
             overwrite=overwrite,
             background_save_path=background_save_path,
             extract_beamform=extract_background,
+            crop=extract_background,                # NOTE: This is so that it doesn't crop out the background
         )
         num_frames = len(frames_paths)
 
