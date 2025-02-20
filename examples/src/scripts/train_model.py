@@ -235,16 +235,8 @@ def main(conf):
     conf : configobj.ConfigObj
         Contains configurations needed to run experiments
     """
-    # Process configuration parameters
     # Flatten nesting in configuration file
     hparams = config_utils.flatten_nested_dict(conf)
-
-    # Overwrite number of classes
-    if not hparams.get("num_classes"):
-        LOGGER.info("`num_classes` not provided! Using the classes for each dataset")
-        dset = hparams["dset"]
-        label_col = hparams["label_col"]
-        hparams["num_classes"] = len(constants.DSET_TO_COL_TO_CLASSES[dset][label_col])
 
     # Add default image size, if not specified
     if "img_size" not in hparams:
@@ -264,7 +256,10 @@ def main(conf):
     # 1. Set up data module
     dm = load_data.setup_data_module(hparams)
 
-    # 1.1 Get class weights according to training set distribution
+    # 1.1 Get number of classes
+    hparams["num_classes"] = len(dm.get_unique_labels()[0])
+
+    # 1.2 Get class weights according to training set distribution
     hparams["class_weights"] = dm.compute_class_weights(split="train")
 
     # 2.1 Run experiment

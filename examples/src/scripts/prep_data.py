@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import random
+import re
 import sys
 from glob import glob
 from joblib import Parallel, delayed
@@ -95,7 +96,9 @@ def process_knee_dataset(data_dir=None, seed=SEED, overwrite=False):
     # Decode all categorical columns
     cols_to_decode = {
         "E03GENDER": "gender",
-        "E03AGE": "age"
+        "E03AGE": "age",
+        "E03RADLPAKKL": "oa_severity_left",
+        "E03RADRPAKKL": "oa_severity_right",
     }
     for col_metadata in patient_metadata_encoding:
         cat_col = col_metadata["name"]
@@ -108,7 +111,7 @@ def process_knee_dataset(data_dir=None, seed=SEED, overwrite=False):
 
     # Rename id column
     df_metadata_raw["patient_id"] = df_metadata_raw["E03SUBJECTID"]
-    df_metadata_raw = df_metadata_raw[["patient_id", "age", "gender"]]
+    df_metadata_raw = df_metadata_raw[["patient_id", "age", "gender", "oa_severity_left", "oa_severity_right"]]
 
     # Get all existing images
     df_metadata_imgs = pd.DataFrame({
@@ -130,11 +133,20 @@ def process_knee_dataset(data_dir=None, seed=SEED, overwrite=False):
         lambda x: view_mapping[str(x)]
     )
 
+    # Extract side and osteoarthritis severity
+    df_metadata_raw["side"] = df_metadata_raw["view"].map(
+        lambda x: x.split(" ")[0].lower()
+    )
+    df_metadata_raw["oa_severity"] = df_metadata_raw.apply(
+        lambda row: row[f"oa_severity_{row['side']}"],
+        axis=1
+    )
+
     # Get paths to all images
     orig_img_paths = df_metadata_raw["filename"].map(
         lambda x: os.path.join(data_dir, "image", "ultrasound", x)
     ).tolist()
-    extra_metadata_cols = df_metadata_raw[["patient_id", "age", "gender", "view"]].to_dict(orient="list")
+    extra_metadata_cols = df_metadata_raw[["patient_id", "age", "gender", "view", "side", "oa_severity"]].to_dict(orient="list")
 
     # Create ID prefixes
     prefixes = df_metadata_raw.apply(
@@ -200,12 +212,17 @@ def process_fetal_dataset(data_dir=None, seed=SEED, overwrite=False):
     df_metadata_raw = df_metadata_raw.rename(
         columns={
             "Patient_num": "patient_id",
-            "US_Machine": "us_machine",
+            "US_Machine": "machine",
             "Plane": "view",
             "Brain_plane": "sub_view",
+            "Operator": "operator",
             "Image_name": "filename",
+            "Train ": "Train",
         }
     )
+
+    # Create split
+    df_metadata_raw["split"] = df_metadata_raw["Train"].map(lambda x: "train" if x == 1 else "test")
 
     # Process view labels
     df_metadata_raw["view"] = df_metadata_raw["view"].map(
@@ -222,15 +239,15 @@ def process_fetal_dataset(data_dir=None, seed=SEED, overwrite=False):
     ).tolist()
 
     # Get sequence number (per view)
-    df_metadata_raw["seq_num"] = df_metadata_raw["filename"].map(
+    df_metadata_raw["seq_number"] = df_metadata_raw["filename"].map(
         lambda x: int(x.split("_of_")[0].split("_")[-1])
     )
 
-    extra_metadata_cols = df_metadata_raw[["patient_id", "view", "sub_view", "seq_num", "us_machine"]].to_dict(orient="list")
+    extra_metadata_cols = df_metadata_raw[["split", "patient_id", "view", "sub_view", "seq_number", "machine", "operator"]].to_dict(orient="list")
 
     # Create ID prefixes
     prefixes = df_metadata_raw.apply(
-        lambda row: "-".join(map(str, [row["patient_id"], row["view"], row["seq_num"]])),
+        lambda row: "-".join(map(str, [row["patient_id"], row["view"], row["seq_number"]])),
         axis=1,
     )
 
@@ -247,7 +264,219 @@ def process_fetal_dataset(data_dir=None, seed=SEED, overwrite=False):
     df_metadata["label"] = df_metadata["view"].map(lambda x: x if x != "fetal_other" else None)
 
     # Create train/val/test splits
-    df_metadata = assign_train_val_test_splits(df_metadata, group_col="patient_id", label_col="label")
+    df_metadata = assign_train_val_test_splits(
+        df_metadata,
+        group_col="patient_id",
+        label_col="label",
+        overwrite=False,
+    )
+    df_metadata.to_csv(os.path.join(metadata_subdir, f"{dataset_key}-metadata.csv"), index=False)
+
+    # Remove images not in final metadata table
+    remove_unlisted_images(img_save_dir, df_metadata["filename"].tolist())
+
+    print(f"[{dataset_name}] Dataset creation started...DONE")
+
+
+def process_fetal_africa_dataset(data_dir=None, seed=SEED, overwrite=False):
+    """
+    Process the Africa Fetal Planes Ultrasound dataset from Zenodo.
+
+    Parameters
+    ----------
+    data_dir : str
+        Directory containing the downloaded dataset.
+    seed : int, optional
+        Random seed for reproducibility, by default SEED.
+    overwrite : bool, optional
+        If True, overwrite existing files, by default False.
+    """
+    dataset_name = "Fetal - Planes (Africa)"
+    dataset_key = "fetal_africa"
+
+    # Set default directories
+    data_dir = data_dir if data_dir else constants.DIR_DATA_MAP[dataset_key]
+    img_save_dir = os.path.join(data_dir, "processed_images")
+    metadata_subdir = constants.DIR_DATA_MAP["metadata"]
+
+    # If overwriting, delete existing images
+    if overwrite:
+        cleanup_img_dir(img_save_dir)
+    os.makedirs(img_save_dir, exist_ok=True)
+
+    # Set seed for reproducibility
+    random.seed(seed)
+
+    # Load raw metadata
+    df_metadata_raw = pd.read_csv(os.path.join(data_dir, "images", "African_planes_database.csv"))
+
+    # Rename columns
+    df_metadata_raw = df_metadata_raw.rename(
+        columns={
+            "Patient_num": "patient_id",
+            "Plane": "view",
+            "Center": "country",
+            "Filename": "filename",
+        }
+    )
+
+    # Process view labels
+    df_metadata_raw["view"] = df_metadata_raw["view"].map(
+        lambda x: x.lower().replace(" ", "_").replace("other", "fetal_other")
+    )
+    # Get paths to all images
+    orig_img_paths = df_metadata_raw.apply(
+        lambda row: os.path.join(data_dir, "images", row["country"], row["filename"] + ".png"),
+        axis=1
+    ).tolist()
+
+    # Create new patient ID from patient ID number and the country
+    df_metadata_raw["patient_id"] = df_metadata_raw["patient_id"].astype(str) + "_" + df_metadata_raw["country"].astype(str)
+
+    # Get metadata to save
+    extra_metadata_cols = df_metadata_raw[["patient_id", "view"]].to_dict(orient="list")
+
+    # Create ID prefixes
+    prefixes = df_metadata_raw.apply(
+        lambda row: "-".join(map(str, [row["patient_id"], row["view"]])),
+        axis=1,
+    )
+
+    # Save sampled images as PNG
+    # NOTE: Infix function saves annotated organ specified in image filename
+    df_metadata = re_anonymize_and_save_as_png(
+        orig_img_paths, dataset_key, img_save_dir, metadata_subdir,
+        prefixes=prefixes,
+        overwrite=overwrite,
+        **extra_metadata_cols
+    )
+
+    # Create label column
+    df_metadata["label"] = df_metadata["view"].map(lambda x: x if x != "fetal_other" else None)
+
+    # All images are used for testing
+    df_metadata["split"] = False
+    df_metadata.to_csv(os.path.join(metadata_subdir, f"{dataset_key}-metadata.csv"), index=False)
+
+    # Remove images not in final metadata table
+    remove_unlisted_images(img_save_dir, df_metadata["filename"].tolist())
+
+    print(f"[{dataset_name}] Dataset creation started...DONE")
+
+
+def process_fetal_sinai_dataset(data_dir=None, seed=SEED, overwrite=False):
+    """
+    Process the (private) Mount Sinai Fetal Planes Ultrasound dataset.
+
+    Parameters
+    ----------
+    data_dir : str
+        Directory containing the downloaded dataset.
+    seed : int, optional
+        Random seed for reproducibility, by default SEED.
+    overwrite : bool, optional
+        If True, overwrite existing files, by default False.
+    """
+    dataset_name = "Fetal - Planes (Mount Sinai)"
+    dataset_key = "fetal_sinai"
+
+    # Set default directories
+    data_dir = data_dir if data_dir else constants.DIR_DATA_MAP[dataset_key]
+    raw_data_dir = os.path.join(data_dir, "raw")
+    img_save_dir = os.path.join(data_dir, "processed_images")
+    metadata_subdir = constants.DIR_DATA_MAP["metadata"]
+
+    # If overwriting, delete existing images
+    if overwrite:
+        cleanup_img_dir(img_save_dir)
+    os.makedirs(img_save_dir, exist_ok=True)
+
+    # Set seed for reproducibility
+    random.seed(seed)
+
+    # Load patient metadata
+    df_patients = load_metadata_fetal_sinai(raw_data_dir)
+
+    # Raise error, if there are any duplicates
+    if not (df_patients["patient_id"].value_counts() == 1).all():
+        counts = df_patients["patient_id"].value_counts()
+        dup_patient_ids = sorted(counts[counts > 1].index.tolist())
+        LOGGER.warning(
+            "Multiple conflicting metadata exist for 1+ patients! Dropping..."
+            f"\b\tPatient IDs: {dup_patient_ids}"
+        )
+        df_patients = df_patients.drop_duplicates(subset="patient_id", keep=False)
+
+    # Mapping of views
+    view_mapping = {
+        1: "fetal_brain",
+        2: "fetal_crown_rump",
+        3: "fetal_crown",
+        4: "fetal_face",
+        5: "fetal_thorax",
+        6: "fetal_abdomen",
+        7: "fetal_rump",
+    }
+
+    # Get all images
+    img_paths = glob(os.path.join(raw_data_dir, "cleaned_and_cropped", "*", "*.*"))
+    img_paths += glob(os.path.join(raw_data_dir, "cleaned_and_cropped_test", "*", "*.*"))
+    # Filter out crops and segmentations
+    regex_str = r"(\d+)\.(\d+)(\(\d+\))?(\_cropped)?\.(jpg|jpeg|tif|tiff|png|bmp|)$"
+
+    # Get metadata for each row
+    accum_data = []
+    for img_path in img_paths:
+        match_obj = re.match(regex_str, os.path.basename(img_path).lower())
+        if match_obj is None:
+            continue
+        curr_data = {}
+        curr_data["path"] = img_path
+        curr_data["patient_id"] = match_obj.group(1)
+        curr_data["view_idx"]  = int(match_obj.group(2))
+        curr_data["view"] = view_mapping[curr_data["view_idx"]]
+        curr_data["seq_number"] = int((match_obj.group(3) or "0").replace("(", "").replace(")", ""))
+        curr_data["is_cropped"] = match_obj.group(4) is not None
+        accum_data.append(curr_data)
+
+    # NOTE: Later when evaluating, need to filter for cropped vs. non-cropped
+    # Join with patient labels
+    df_images = pd.DataFrame(accum_data)
+    df_metadata_raw = df_images.merge(df_patients, how="left", on="patient_id")
+    keep_cols = [
+        'patient_id', "seq_number", "is_cropped",
+        'view', 'view_idx', 'thick_nt', 'nt_quality',
+        'abnormal_it', 'it_quality', 'has_anencephaly', 'head_quality',
+        'gestational_age_days', 'maternal_bmi', 'maternal_age_years', 'gravida',
+        'parity', 'cosanguinity'
+    ]
+
+    # Get paths to all images
+    orig_img_paths = df_metadata_raw["path"].tolist()
+
+    # Get metadata to save
+    extra_metadata_cols = df_metadata_raw[keep_cols].to_dict(orient="list")
+
+    # Create ID prefixes
+    prefixes = df_metadata_raw.apply(
+        lambda row: "-".join(map(str, [row["patient_id"], row["view"], row["seq_number"]])),
+        axis=1,
+    )
+
+    # Save sampled images as PNG
+    # NOTE: Infix function saves annotated organ specified in image filename
+    df_metadata = re_anonymize_and_save_as_png(
+        orig_img_paths, dataset_key, img_save_dir, metadata_subdir,
+        prefixes=prefixes,
+        overwrite=overwrite,
+        **extra_metadata_cols
+    )
+
+    # Create label column
+    df_metadata["label"] = df_metadata["view"].map(lambda x: x if x != "fetal_other" else None)
+
+    # All images are used for testing
+    df_metadata["split"] = False
     df_metadata.to_csv(os.path.join(metadata_subdir, f"{dataset_key}-metadata.csv"), index=False)
 
     # Remove images not in final metadata table
@@ -619,7 +848,14 @@ def remove_unlisted_images(dirname, fnames):
 ################################################################################
 #                                Data Splitting                                #
 ################################################################################
-def assign_train_val_test_splits(df_metadata, group_col="video_id", label_col="label", test_split=0.25, val_split=0.25):
+def assign_train_val_test_splits(
+        df_metadata,
+        group_col="video_id",
+        label_col="label",
+        test_split=0.25,
+        val_split=0.25,
+        overwrite=True,
+    ):
     """
     Assigns splits for the dataset into training, validation, and test sets.
 
@@ -638,6 +874,8 @@ def assign_train_val_test_splits(df_metadata, group_col="video_id", label_col="l
     val_split : float, optional
         The proportion of the remaining data (after test set) to be used for the
         validation set, by default 0.25.
+    overwrite : bool, optional
+        If True, overwrite existing validation/test splits.
 
     Returns
     -------
@@ -658,19 +896,20 @@ def assign_train_val_test_splits(df_metadata, group_col="video_id", label_col="l
     df_metadata = assign_split_table(
         df_metadata, other_split="test", train_split=(1-test_split),
         id_col=group_col, label_col=label_col,
-        overwrite=True,
+        overwrite=overwrite,
     )
     test_mask = df_metadata["split"] == "test"
     df_test, df_train_val = df_metadata[test_mask], df_metadata[~test_mask]
 
     # Compute training split from remaining percent
-    train_split = (1-test_split-val_split) / (1-test_split)
+    true_test_split = test_mask.mean()
+    train_split = (1-true_test_split-val_split) / (1-true_test_split)
 
     # Set aside data for validation and for training
     df_train_val = assign_split_table(
         df_train_val, other_split="val", train_split=train_split,
         id_col=group_col, label_col=label_col,
-        overwrite=True,
+        overwrite=overwrite,
     )
     val_mask = df_train_val["split"] == "val"
     df_val, df_train = df_train_val[val_mask].copy(), df_train_val[~val_mask].copy()
@@ -837,6 +1076,137 @@ def split_by_ids(patient_ids, train_split=0.8,
     val_idx = np.array(val_idx)
 
     return train_idx, val_idx
+
+
+################################################################################
+#                      Dataset-Specific Helper Functions                       #
+################################################################################
+def load_metadata_fetal_sinai(data_dir=None):
+    """
+    Loads metadata for the Fetal-Sinai dataset.
+
+    Parameters
+    ----------
+    data_dir : str, optional
+        Directory containing the downloaded dataset. If not provided, the
+        default directory in `constants.DIR_DATA_MAP` is used.
+
+    Returns
+    -------
+    pd.DataFrame
+        Contains all the metadata for the Fetal-Sinai dataset.
+    """
+    data_dir = data_dir if data_dir else os.path.join(constants.DIR_DATA_MAP["fetal_sinai"], "raw")
+
+    # Column name for having thick NT
+    NT_COL = "thick_nt"
+    # Column name for having abnormal IT
+    IT_COL = "abnormal_it"
+    # Column name for having anencephaly
+    AN_COL = "has_anencephaly"
+
+    ############################################################################
+    #                          1. Original Images                              #
+    ############################################################################
+    # Read excel files
+    df_nt = pd.read_excel(os.path.join(data_dir, "AI  image 3 review final.xlsx"))
+    df_it = pd.read_excel(os.path.join(data_dir, "AI  image 3 - IT .xlsx"))
+    df_an = pd.read_excel(os.path.join(data_dir, "AI  image 3 - Head.xlsx"))
+    df_nt = df_nt.set_index("Number")
+    df_it = df_it.set_index("Number")
+    df_an = df_an.set_index("Number")
+
+    # Extract anomalies
+    df_nt[NT_COL] = df_nt["Finding"].map(lambda x: ("thick nt" in x.lower().strip() or "thicknt" in x.lower().strip()) if isinstance(x, str) else False)
+    df_it[IT_COL] = df_it["Finding"].map(lambda x: "abnormal it" in x.lower().strip() if isinstance(x, str) else False)
+    df_an[AN_COL] = df_an["Finding"].map(lambda x: "anencephaly" in x.lower().strip() if isinstance(x, str) else False)
+
+    # Extract quality
+    df_nt["nt_quality"] = df_nt["Quality"]
+    df_it["it_quality"] = df_it["Quality "]
+    df_an["head_quality"] = df_an["Quality "]
+
+    # Filter tables
+    df_nt = df_nt[[NT_COL, "nt_quality"]]
+    df_it = df_it[[IT_COL, "it_quality"]]
+    df_an = df_an[[AN_COL, "head_quality"]]
+
+    # Join tables
+    df_original = df_nt.join(df_it, how="outer")
+    df_original = df_original.join(df_an, how="outer")
+
+    # Fill missing values, assuming missing annotations means normal
+    df_original = df_original.fillna(False)
+
+    # Reset index
+    df_original = df_original.reset_index()
+    df_original = df_original.rename(columns={"Number": "patient_id"})
+
+    ############################################################################
+    #                         2. Additional Images                             #
+    ############################################################################
+    # Additional images
+    df_additional = pd.read_excel(os.path.join(data_dir, "Added images", "NT IT HEAD quality certainty.xlsx"))
+    df_additional = df_additional.set_index("Case")
+    finding_col = "Pathology "
+
+    # Extract if thick NT or not
+    df_additional[NT_COL] = df_additional[finding_col].map(lambda x: ("thick nt" in x.lower().strip() or "thicknt" in x.lower().strip()) if isinstance(x, str) else False)
+
+    # Extract if abnormal IT
+    regex_str = r"(dandy)|(prominent it)|(no it)|(absent it)|(abnormal it)|(thick it)"
+    df_additional[IT_COL] = df_additional[finding_col].map(lambda x: True if re.search(regex_str, x.lower()) else False)
+
+    # Extract if anencephaly
+    regex_str = r"(anencephaly)|(acrania)"
+    df_additional[AN_COL] = df_additional[finding_col].map(lambda x: True if re.search(regex_str, x.lower()) else False)
+
+    # Extract quality
+    df_additional = df_additional.rename(columns={
+        "Quality NT": "nt_quality",
+        "Quality IT": "it_quality",
+        "Quality Headseg ": "head_quality",
+    })
+
+    # Filter tables
+    cols = [
+        NT_COL, IT_COL, AN_COL,
+        "nt_quality", "it_quality", "head_quality",
+    ]
+    df_additional = df_additional[cols]
+
+    # Fill missing values, assuming missing annotations means normal
+    df_additional = df_additional.fillna(False)
+
+    # Reset index
+    df_additional = df_additional.reset_index()
+    df_additional = df_additional.rename(columns={"Case": "patient_id"})
+
+    # Combine tables
+    df_labels = pd.concat([df_original, df_additional], ignore_index=True)
+    df_labels["patient_id"] = df_labels["patient_id"].astype(str).map(lambda x: x.split(".0")[0])
+
+    ############################################################################
+    #                          Load Demographics                               #
+    ############################################################################
+    df_demographics = pd.read_excel(os.path.join(data_dir, "DataDemographics_20230409.xlsx"))
+    df_demographics.rename(
+        columns={
+            "Pt_id": "patient_id",
+            "Gestational age (days)": "gestational_age_days",
+            "Maternal BMI": "maternal_bmi",
+            "Maternal age (years)": "maternal_age_years",
+            "Gravida": "gravida",
+            "Parity": "parity",
+            "Cosanguinity": "cosanguinity",
+        },
+        inplace=True,
+    )
+    df_demographics["patient_id"] = df_demographics["patient_id"].astype(str).map(lambda x: x.split(".0")[0])
+
+    # Combine all metadata for each patient
+    df_patients = pd.merge(df_labels, df_demographics, how="left", on="patient_id")
+    return df_patients
 
 
 ################################################################################

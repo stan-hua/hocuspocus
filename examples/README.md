@@ -39,4 +39,15 @@ unzip -n FETAL_PLANES_ZENODO.zip
 mv FETAL_PLANES_ZENODO/* ${EXAMPLES_DATA_DIR}/datasets/fetal_planes/
 ```
 
-### 3. (Private) Pediatric Kidney Planes 
+### 3. (Africa) Fetal Planes DB (from Zenodo)
+1. Make directory
+```
+mkdir `${EXAMPLES_DATA_DIR}/datasets/fetal_planes_africa`
+cd `${EXAMPLES_DATA_DIR}/datasets/fetal_planes_africa`
+```
+2. Download zip file from https://zenodo.org/records/7540448/files/Zenodo_dataset.tar.xz?download=1
+3. Extract files
+```
+tar -xJvf Zenodo_dataset.tar.xz
+mv Zenodo_dataset_ZENODO/ ${EXAMPLES_DATA_DIR}/datasets/fetal_planes_africa/images
+```

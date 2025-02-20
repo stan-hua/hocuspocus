@@ -18,13 +18,15 @@ from dataclasses import dataclass, field
 # Non-standard libraries
 import matplotlib.pyplot as plt
 import numpy as np
-import oodeel
 import pandas as pd
 import seaborn as sns
 import torch
 import torch.nn.functional as F
 from fire import Fire
+from oodeel.methods import *
 from oodeel.datasets import OODDataset
+from oodeel.datasets.torch_data_handler import DictDataset
+from oodeel.eval.metrics import bench_metrics
 from sklearn import metrics as skmetrics
 from torchvision.io import read_image
 from tqdm import tqdm
@@ -33,6 +35,12 @@ from tqdm import tqdm
 from config import constants
 from src.utils.data import load_data, dataset, utils as data_utils, viz_data
 from src.utils.model import load_model
+
+
+# Load hocuspocus library
+# TODO: Remove after packaging
+sys.path.append(os.path.dirname(constants.DIR_PROJECT))
+from hocuspocus import HocusPocusDataset, load_hocuspocus_metadata
 
 
 ################################################################################
@@ -75,26 +83,25 @@ SEED = 42
 
 # OOD Methods
 OOD_METHODS = {
-    # # 2017
-    "MSP": oodeel.method.MLS(output_activation="softmax"),
-    # # 2018
-    # "ODIN": oodeel.method.ODIN(),
-    "Mahalanobis": oodeel.method.Mahalanobis(eps=0.002),
-    # 2019
-    "Entropy": oodeel.method.Entropy(),
+    # Logit-Based Methods
+    # "ODIN": ODIN(),
+    # "Gram": Gram(),
+    "MSP": MLS(output_activation="softmax"),
+    "Entropy": Entropy(),
+    "Energy": Energy(),
+    "MLS": MLS(),
+    "GEN": GEN(),
 
-    # 2020
-    # "Gram": oodeel.method.Gram(),
-    "Energy": oodeel.method.Energy(),
-    # 2022
-    "MLS": oodeel.method.MLS(),
-    "DKNN": oodeel.method.DKNN(nearest=50),     # requires features & ID data
-    "VIM": oodeel.method.VIM(princ_dims=500),   # requires features & ID data
-    # 2023
-    "GEN": oodeel.method.GEN(),
-    "SHE": oodeel.method.SHE(),                 # requires features & ID data
-    "RMDS": oodeel.method.RMDS(),
+    # Feature-Based Methods
+    "Mahalanobis": Mahalanobis(eps=0.002),  # requires features & ID data
+    "DKNN": DKNN(nearest=50),     # requires features & ID data
+    "VIM": VIM(princ_dims=500),   # requires features & ID data
+    "SHE": SHE(),                   # requires features & ID data
+    "RMDS": RMDS(),                 # requires features & ID data
 }
+
+OOD_LOGIT_COLS = ["ood-msp", "ood-entropy", "ood-energy", "ood-mls", "ood-gen"]
+OOD_FEATURE_COLS = ["ood-mahalanobis", "ood-dknn", "ood-vim", "ood-rmds"]
 
 
 ################################################################################
@@ -117,7 +124,7 @@ class EvalHparams:
     ############################################################################
     exp_hparams : dict = field(default_factory=lambda: {})      # Experiment hyperparameters
     data_hparams : dict = field(default_factory=lambda: {})     # Evaluation hyperparameters
-    dset : str = "vindr_pcxr"                           # Datasets to evaluate
+    dset : str = "hocuspocus_atlas_without_bg"                  # Datasets to evaluate
     split : str = ""                                # Splits for datasets to evaluate
     use_comet_logger : bool = DEFAULT_USE_COMET_ML      # Log to CometML if True
 
@@ -200,7 +207,6 @@ class EvalHparams:
         # Ensure that task is valid
         task_to_func = {
             "infer": infer_dset,
-            "check_adult_vs_child": eval_are_children_over_predicted_single,
         }
         assert self.task in task_to_func, f"Invalid task: {self.task}! Valid tasks: {list(task_to_func.keys())}"
 
@@ -267,6 +273,25 @@ class EvalHparams:
     ############################################################################
     #                           Helper Functions                               #
     ############################################################################
+    def get_predictions(self, dset=None, split=None):
+        """
+        Load predictions for dset and split
+
+        Parameters
+        ----------
+        dset : str
+            Dataset to load predictions for. If not provided, uses `self.dset`
+        split : str
+            Split to load predictions for. If not provided, uses `self.split`
+        """
+        dset = dset or self.dset
+        split = split or self.split
+        assert dset and split, "`dset` and `split` must be specified in the class or provided to the function!"
+
+        self.preload_inference(dset=dset, split=split)
+        return self.df_pred
+
+
     def preload_inference(self, dset=None, split=None):
         """
         Load predictions from inference.
@@ -334,9 +359,10 @@ class EvalHparams:
         # Overwrite hyperparameters (changes `dset` used in training)
         # NOTE: Used only so that DataModule loads new dset/split instead of
         #       one used during training
-        overwrite_hparams = load_data.create_eval_hparams(self.dset)
         self.data_hparams = deepcopy(self.exp_hparams)
-        self.data_hparams.update(overwrite_hparams)
+        if self.dset and self.dset != self.exp_hparams["dset"]:
+            overwrite_hparams = load_data.create_eval_hparams(self.dset)
+            self.data_hparams.update(overwrite_hparams)
 
         # If Histogram Matching specified, modify experiment hyperparameters
         if self.transform_hm_blend_ratio > 0:
@@ -386,7 +412,6 @@ def predict_on_images(model, img_paths, hparams=None, labels=None, idx_to_label=
         "pred": [],
         "prob": [],
         "out": [],
-        "loss": [],
         "class_probs": []
     }
 
@@ -398,14 +423,6 @@ def predict_on_images(model, img_paths, hparams=None, labels=None, idx_to_label=
 
         # Perform inference
         out = model(img)
-
-        # Compute loss, if label provided
-        # NOTE: Encoded label must be >= 0
-        loss = None
-        if labels and labels[idx] >= 0:
-            label = torch.tensor([labels[idx]], dtype=int, device=out.device)
-            loss = round(float(F.cross_entropy(out, label).detach().cpu().item()), 4)
-        accum_ret["loss"].append(loss)
 
         # Store logits / probabilities / prediction
         for key, val in extract_predictions_from_logits(out, idx_to_label).items():
@@ -421,7 +438,7 @@ def predict_on_images(model, img_paths, hparams=None, labels=None, idx_to_label=
 
 
 @torch.no_grad()
-def predict_with_dataset(model, dataset, idx_to_label=None):
+def predict_with_dataset(model, view_dataset, idx_to_label=None):
     """
     Perform inference on a list of images using a pre-trained model.
 
@@ -429,8 +446,8 @@ def predict_with_dataset(model, dataset, idx_to_label=None):
     ----------
     model : torch.nn.Module
         Pre-trained model to use for inference
-    dataset : dataset.ViewDatasetDataFrame
-        Chest x-ray dataset used to load data
+    view_dataset : dataset.ViewDatasetDataframe
+        Dataset used to load data
     idx_to_label : dict, optional
         Dictionary mapping label indices to label names, by default {}
 
@@ -450,32 +467,19 @@ def predict_with_dataset(model, dataset, idx_to_label=None):
         "pred": [],
         "prob": [],
         "out": [],
-        "loss": [],
         "class_probs": []
     }
 
+    # Convert into DataLoader
+    view_dataloader = torch.utils.data.DataLoader(view_dataset, batch_size=16, shuffle=False)
+
     # Predict on each images one-by-one
-    num_images = len(dataset)
-    for idx in tqdm(range(num_images)):
-        data_batch = dataset[idx]
-        img = data_batch["img"]
-        label = data_batch["label"]
-
-        # Perform inference
-        img = img.unsqueeze(0).to(DEVICE)
+    num_images = len(view_dataset)
+    for data_batch in tqdm(view_dataloader):
+        img = data_batch["img"].to(DEVICE)
         out = model(img)
-
-        # Compute loss
-        # NOTE: A label of <0 indicates missing label
-        loss = None
-        if label >= 0:
-            label = torch.tensor([label], dtype=int, device=out.device)
-            loss = round(float(F.cross_entropy(out, label).detach().cpu().item()), 4)
-        accum_ret["loss"].append(loss)
-
-        # Store logits / probabilities / prediction
         for key, val in extract_predictions_from_logits(out, idx_to_label).items():
-            accum_ret[key].append(val)
+            accum_ret[key].extend(val)
 
     # Pack into dataframe
     df_preds = pd.DataFrame(accum_ret)
@@ -486,7 +490,7 @@ def predict_with_dataset(model, dataset, idx_to_label=None):
     return df_preds
 
 
-def compute_ood_scores(model, test_dataset, train_dataset=None, batch_size=128):
+def compute_scores_out(model, test_dataset, train_dataset=None, batch_size=16):
     """
     Evaluate OOD detection performance of a pre-trained model on a test dataset.
 
@@ -494,9 +498,9 @@ def compute_ood_scores(model, test_dataset, train_dataset=None, batch_size=128):
     ----------
     model : torch.nn.Module
         Pre-trained model to evaluate
-    test_dataset : dataset.ViewDatasetDataFrame
+    test_dataset : dataset.ViewDatasetDataframe
         Test dataset to evaluate on
-    train_dataset : dataset.ViewDatasetDataFrame, optional
+    train_dataset : dataset.ViewDatasetDataframe, optional
         Training dataset to fit OOD methods with, by default None
     batch_size : int, optional
         Batch size to use for evaluation, by default 128
@@ -510,32 +514,42 @@ def compute_ood_scores(model, test_dataset, train_dataset=None, batch_size=128):
     ds_train = None
     ood_dset_kwargs = {"backend": "torch", "input_key": "img"}
     if train_dataset is not None:
-        ds_train = OODDataset(train_dataset, **ood_dset_kwargs).prepare(batch_size=batch_size, shuffle=True)
-    ds_test = OODDataset(test_dataset, **ood_dset_kwargs).prepare(batch_size=batch_size)
+        train_dict_dataset = convert_to_dict_dataset(train_dataset)
+        ds_train = OODDataset(train_dict_dataset, **ood_dset_kwargs).prepare(
+            batch_size=batch_size, shuffle=True, num_workers=min(8, os.cpu_count()),
+        )
+    test_dict_dataset = convert_to_dict_dataset(test_dataset)
+    ds_test = OODDataset(test_dict_dataset, **ood_dset_kwargs).prepare(
+            batch_size=batch_size, num_workers=min(8, os.cpu_count()))
 
     # Store OOD scores for each OOD method
     method_to_scores = {}
     for ood_name, ood_method_obj in OOD_METHODS.items():
+        print("Starting to evaluate OOD method: " + ood_name)
         ood_kwargs = {}
-        if ood_name in ["Mahalanobis", "DKNN", "VIM"]:
+        if ood_name in ["Mahalanobis", "DKNN", "VIM", "RMDS"]:
             ood_kwargs["feature_layers_id"] = [-2]
             ood_kwargs["fit_dataset"] = ds_train
         elif ood_name == "SHE":
             assert "ConvNeXt" in model.__class__.__name__, "[OOD Eval] SHE only support ConvNeXT for now"
             # NOTE: Can extend to specify for different model types
             ood_kwargs["feature_layers_id"] = [
-                "stages.0.blocks.2.conv_dw",
-                "stages.1.blocks.2.conv_dw",
-                "stages.2.blocks.26.conv_dw",
-                "stages.3.blocks.2.conv_dw",
+                "features.5.26",
+                "features.6.1",
+                "features.7.2.block.5",
             ]
             ood_kwargs["fit_dataset"] = ds_train
-
         # Fit OOD method (i.e., pre-compute ID features if needed for OOD detection)
-        ood_method_obj.fit(model, **ood_kwargs)
-
+        try:
+            print("Fitting...")
+            ood_method_obj.fit(model, **ood_kwargs)
+            print("Fitting...DONE")
+        except Exception as error_msg:
+            LOGGER.error(f"[OOD Eval] Failed to fit OOD method: {ood_name}\n\t{error_msg}")
         # Compute OOD scores
+        print("Computing OOD scores...")
         scores, _ = ood_method_obj.score(ds_test)
+        print("Computing OOD scores...DONE")
         method_to_scores["ood-" + ood_name.lower()] = scores
 
     return method_to_scores
@@ -544,49 +558,487 @@ def compute_ood_scores(model, test_dataset, train_dataset=None, batch_size=128):
 ################################################################################
 #                              Specific Questions                              #
 ################################################################################
-def eval_are_children_over_predicted_single(eval_hparams: EvalHparams):
+def create_table_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
+    # Default arguments
+    exp_names = exp_names or [
+        "exp_adult_knee-baseline-aug",
+        "exp_fetal-baseline-aug",
+        "exp_peds_renal_sickkids-baseline-aug",
+    ]
+
+    # For each experiment, compute stratified metrics over HP-Atlas, HP-Quality and HP-Noise
+    exp_name_to_metrics = {}
+    for exp_name in exp_names:
+        # Load experiment hyperparameters
+        eval_hparams = EvalHparams(exp_name=exp_name)
+        eval_hparams.load_hyperparameters()
+        df_atlas = stratify_hp_atlas_metrics(eval_hparams, **kwargs)
+        df_quality = stratify_hp_quality_metrics(eval_hparams, **kwargs)
+        df_noise = stratify_hp_noise_metrics(eval_hparams, **kwargs)
+        df_atlas["OOD Dataset"] = "Atlas"
+        df_quality["OOD Dataset"] = "Quality"
+        df_noise["OOD Dataset"] = "Noise"
+        df_metrics = pd.concat([df_atlas, df_quality, df_noise]).dropna(axis=1)
+        df_metrics = df_metrics.reset_index().set_index(["OOD Dataset", "Category"])
+        df_metrics = df_metrics[["auroc", "fpr95tpr", "fnr100tnr"]]
+        exp_name_to_metrics[exp_name] = df_metrics
+        # Save to directory, if specified
+        if save_dir:
+            save_path = os.path.join(save_dir, exp_name, "table_1.csv")
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+            df_metrics.to_csv(save_path)
+
+    return exp_name_to_metrics
+
+
+################################################################################
+#                           Metric Helper Functions                            #
+################################################################################
+def stratify_hp_atlas_metrics(eval_hparams, split="test", ood_col="ood-mls"):
     """
-    Evaluates if children are over-predicted on model calibrated on test set.
+    Stratify metrics for HocusPOCUS Atlas for Table 1.
 
     Parameters
     ----------
     eval_hparams : EvalHparams
-        Stores evaluation hyperparameters and predictions
+        EvalHparams instance with specific experiment loaded
+    split : str, optional
+        Name of split for ID and OOD data, by default "test"
+    ood_col : str, optional
+        Name of OOD score column to use, by default "ood-mls"
+
+    Returns
+    -------
+    pd.DataFrame
+        Metrics table
     """
-    # Ensure all datasets and splits are loaded
-    dsets = ["vindr_cxr", "nih_cxr18", "padchest", "chexbert"]
-    dset_to_fpr = defaultdict(dict)
-    for curr_dset in dsets:
-        curr_split = "test_healthy_adult"
-        fpr, df_calib_counts = load_fpr_after_calibration(curr_dset, curr_split, eval_hparams=eval_hparams)
-        dset_to_fpr[curr_dset][curr_split] = fpr
-        # Plot FPR by age bins
-        plot_fpr_after_calibration(eval_hparams, df_calib_counts, curr_dset, curr_split)
-        # Plot age histogram
-        plot_age_histograms(eval_hparams, curr_dset, curr_split)
+    id_dset = eval_hparams.exp_hparams["dset"]
+    ood_dset = "hocuspocus_atlas_without_bg"
+    shared_kwargs = {"ood_col": ood_col, "agg_col": "video_id"}
 
-    # Plot FPR for the following datasets
-    peds_dset_splits = [("vindr_pcxr", "test")] # ("nih_cxr18", "test_peds"), ("padchest", "test_peds")
-    for curr_dset, curr_split in peds_dset_splits:
-        # Compute FPR
-        fpr, df_calib_counts = load_fpr_after_calibration(curr_dset, curr_split, eval_hparams=eval_hparams)
-        dset_to_fpr[curr_dset][curr_split] = fpr
-        # Plot FPR by age bins
-        plot_fpr_after_calibration(eval_hparams, df_calib_counts, curr_dset, curr_split)
-        # Plot age histogram
-        plot_age_histograms(eval_hparams, curr_dset, curr_split)
+    # Load inference for ID and OOD dataset
+    df_preds_in = eval_hparams.get_predictions(dset=id_dset, split=split)
+    df_preds_out = eval_hparams.get_predictions(dset=ood_dset, split=split)
 
-    # Store FPRs for all datasets and splits
-    save_fpr = os.path.join(constants.DIR_FINDINGS, eval_hparams["exp_name"], "fpr.json")
-    with open(save_fpr, "w") as handler:
-        json.dump(dict(dset_to_fpr), handler, indent=4)
+    # 1. Worst/Best View
+    df_ood_curr = df_preds_out.copy()
+    df_ood_curr["Category"] = df_ood_curr["view"]
+    df_metric_views = compute_grouped_ood_metrics(
+        df_preds_in, df_ood_curr,
+        groupby="Category",
+        **shared_kwargs,
+    )
+    # Choose the best and worst performing views, based on avg. aggregated scores
+    metric_col = "auroc_avg"
+    min_auroc, max_auroc = df_metric_views[metric_col].min(), df_metric_views[metric_col].max()
+    df_metric_views = pd.concat([
+        df_metric_views[df_metric_views[metric_col] == min_auroc],
+        df_metric_views[df_metric_views[metric_col] == max_auroc],
+    ])
+    df_metric_views["Category"] = ["Worst View", "Best View"]
 
-    return dset_to_fpr
+    # 2. Adult/Peds Images
+    df_ood_curr = df_preds_out.copy()
+    df_ood_curr["Category"] = df_preds_out["view"].map(lambda x: "Peds" if x.startswith("ped") else "Adult")
+    df_metric_adult_peds = compute_grouped_ood_metrics(
+        df_preds_in, df_ood_curr,
+        groupby="Category",
+        **shared_kwargs,
+    ).loc[["Adult", "Peds"]]
+
+    # 3. All Images w/o Background
+    df_metrics_all_wo_background = pd.DataFrame([compute_agg_ood_metrics_table(
+        df_preds_in, df_preds_out,
+        **shared_kwargs,
+    )[1]])
+    df_metrics_all_wo_background["Category"] = "All"
+    df_metrics_all_wo_background = df_metrics_all_wo_background.set_index("Category")
+
+    # 4. All Images w/ Background Text
+    ood_dset = "hocuspocus_atlas_with_bg"
+    df_preds_out_with_bg = eval_hparams.get_predictions(dset=ood_dset, split=split)
+    df_metrics_all_w_background = pd.DataFrame([compute_agg_ood_metrics_table(
+        df_preds_in, df_preds_out_with_bg,
+        **shared_kwargs,
+    )[1]])
+    df_metrics_all_w_background["Category"] = "All w/ Background"
+    df_metrics_all_w_background = df_metrics_all_w_background.set_index("Category")
+
+    # Accumulate all
+    df_metrics = pd.concat([
+        df_metric_views,
+        df_metric_adult_peds,
+        df_metrics_all_wo_background,
+        df_metrics_all_w_background,
+    ])
+
+    # Drop OOD method column
+    if "ood_method" in df_metrics.columns:
+        df_metrics = df_metrics.drop(columns=["ood_method"])
+
+    return df_metrics
+
+
+def stratify_hp_quality_metrics(eval_hparams, split="test", ood_col="ood-mls"):
+    """
+    Stratify metrics for HocusPOCUS Quality for Table 1.
+
+    Parameters
+    ----------
+    eval_hparams : EvalHparams
+        EvalHparams instance with specific experiment loaded
+    split : str, optional
+        Name of split for ID and OOD data, by default "test"
+    ood_col : str, optional
+        Name of OOD score column to use, by default "ood-mls"
+
+    Returns
+    -------
+    pd.DataFrame
+        Metrics table
+    """
+    id_dset = eval_hparams.exp_hparams["dset"]
+    ood_dset = "hocuspocus_quality"
+    shared_kwargs = {"ood_col": ood_col}
+
+    # Load inference for ID and OOD dataset
+    df_preds_in = eval_hparams.get_predictions(dset=id_dset, split=split)
+    df_preds_out = eval_hparams.get_predictions(dset=ood_dset, split=split)
+
+    # 1. Low vs. High Quality
+    df_ood_curr = df_preds_out.copy()
+    df_ood_curr["Category"] = df_ood_curr["quality"]
+    df_metric_views = compute_grouped_ood_metrics(
+        df_preds_in, df_ood_curr,
+        groupby="Category",
+        **shared_kwargs,
+    ).loc[["low_quality", "high_quality"]]
+
+    # 2. All Images
+    df_metrics_all = pd.DataFrame([compute_all_ood_metrics(
+        df_preds_in[ood_col], df_preds_out[ood_col],
+    )])
+    df_metrics_all["Category"] = "All"
+    df_metrics_all = df_metrics_all.set_index("Category")
+
+    # Accumulate all
+    df_metrics = pd.concat([
+        df_metric_views,
+        df_metrics_all,
+    ])
+
+    # Drop OOD method column
+    if "ood_method" in df_metrics.columns:
+        df_metrics = df_metrics.drop(columns=["ood_method"])
+
+    return df_metrics
+
+
+def stratify_hp_noise_metrics(eval_hparams, split="test", ood_col="ood-mls"):
+    """
+    Stratify metrics for HocusPOCUS Noise for Table 1.
+
+    Parameters
+    ----------
+    eval_hparams : EvalHparams
+        EvalHparams instance with specific experiment loaded
+    split : str, optional
+        Name of split for ID and OOD data, by default "test"
+    ood_col : str, optional
+        Name of OOD score column to use, by default "ood-mls"
+
+    Returns
+    -------
+    pd.DataFrame
+        Metrics table
+    """
+    id_dset = eval_hparams.exp_hparams["dset"]
+    ood_dset = "hocuspocus_noise"
+    shared_kwargs = {"ood_col": ood_col}
+
+    # Load inference for ID and OOD dataset
+    df_preds_in = eval_hparams.get_predictions(dset=id_dset, split=split)
+    df_preds_out = eval_hparams.get_predictions(dset=ood_dset, split=split)
+
+    # 1. Ultrasound Foreground Shape
+    df_ood_curr = df_preds_out.copy()
+    df_ood_curr["Category"] = df_ood_curr["cone_angle"].map(lambda x: "Rectangle-Shape" if x == 0 else "Cone-Shape")
+    df_metric_shape = compute_grouped_ood_metrics(
+        df_preds_in, df_ood_curr,
+        groupby="Category",
+        **shared_kwargs,
+    ).loc[["Rectangle-Shape", "Cone-Shape"]]
+
+    # 2. Simulated Noise Intensity
+    map_score = {
+        0.1: "Low",
+        0.5: "Low",
+        1.: "Medium",
+        2.: "Medium",
+        4.: "High",
+    }
+    df_ood_curr = df_preds_out.copy()
+    df_ood_curr["Category"] = df_ood_curr["noise_scale"].map(lambda x: map_score[x])
+    df_metric_noise = compute_grouped_ood_metrics(
+        df_preds_in, df_ood_curr,
+        groupby="Category",
+        **shared_kwargs,
+    ).loc[["Low", "Medium", "High"]]
+
+    # 3. All Images
+    df_metrics_all = pd.DataFrame([compute_all_ood_metrics(
+        df_preds_in[ood_col], df_preds_out[ood_col],
+    )])
+    df_metrics_all["Category"] = "All"
+    df_metrics_all = df_metrics_all.set_index("Category")
+
+    # Accumulate all
+    df_metrics = pd.concat([
+        df_metric_shape,
+        df_metric_noise,
+        df_metrics_all,
+    ])
+
+    # Drop OOD method column
+    if "ood_method" in df_metrics.columns:
+        df_metrics = df_metrics.drop(columns=["ood_method"])
+
+    return df_metrics
+
+
+def compute_grouped_ood_metrics(
+        df_preds_in, df_preds_out,
+        groupby="view",
+        ood_col="ood-mls",
+        agg_col=None,
+    ):
+    """
+    Compute OOD metrics for each group in `groupyby` and optional
+
+    Parameters
+    ----------
+    df_preds_in : pd.DataFrame
+        Predictions for in-distribution data
+    df_preds_out : pd.DataFrame
+        Predictions for OOD data
+    groupby : str
+        Name of column to group rows and compute metrics for each group
+    ood_col : str
+        Name of column with OOD score
+    agg_col : str
+        Name of sub-group column that requires aggregating OOD scores over, such
+        as video ID
+
+    Returns
+    -------
+    pd.DataFrame
+        Metric table, where each row corresponds to a group in `groupby` col
+    """
+    scores_in = df_preds_in[ood_col]
+    unique_vals = df_preds_out[groupby].unique().tolist()
+    accum_metrics = []
+    for val in unique_vals:
+        df_curr = df_preds_out[df_preds_out[groupby] == val]
+        scores_out = df_curr[ood_col]
+
+        # Compute metrics on subset
+        curr_metrics = {
+            groupby: val,
+            "ood_method": ood_col.split("ood-")[-1],
+        }
+        
+        # CASE 1: Not aggregating
+        if agg_col is None:
+            curr_metrics.update(compute_all_ood_metrics(scores_in, scores_out))
+        # CASE 2: Aggregating over column
+        # NOTE: Use avg, min and max OOD score per group
+        else:
+            ret = compute_agg_ood_metrics_table(
+                df_preds_in, df_curr,
+                ood_col=ood_col,
+                agg_col=agg_col,
+            )
+            # Store formatted string for avg (min, max) metrics
+            curr_metrics.update(ret[1])
+
+            # Also store just the average
+            metrics_avg_agg = {k+"_avg": v for k,v in ret[0]["avg"].items()}
+            curr_metrics.update(metrics_avg_agg)
+
+        accum_metrics.append(curr_metrics)
+    df_accum = pd.DataFrame(accum_metrics).set_index(groupby)
+    return df_accum
+
+
+def compute_agg_ood_metrics_table(
+        df_preds_in, df_preds_out,
+        ood_col="ood-mls",
+        agg_col=None,
+        **metric_kwargs,
+    ):
+    """
+    For OOD data with defined groupings (e.g., videos), compute metrics using
+    average, worst and best case OOD scores in each groupings.
+
+    Parameters
+    ----------
+    df_preds_in : pd.DataFrame
+        Predictions for in-distribution data
+    df_preds_out : pd.DataFrame
+        Predictions for OOD data
+    ood_col : str
+        Name of column with OOD score
+    agg_col : str
+        Name of column with groupings to aggregate over (e.g., video_id)
+
+    Returns
+    -------
+    tuple of (dict, str)
+        (i) Contains metric for each of average, min and max OOD score aggregation
+        (ii) Formatted string to display "avg (min, max)"
+    """
+    assert agg_col in df_preds_out.columns.tolist(), \
+        f"Aggregation column `{agg_col}` doesn't exist in OOD predictions!"
+
+    # Get ID scores
+    scores_in = df_preds_in[ood_col]
+
+    # Get OOD scores, aggregating by average, worst and best
+    ood_scores_avg = df_preds_out.groupby(agg_col)[ood_col].mean()
+    ood_scores_min = df_preds_out.groupby(agg_col)[ood_col].min()
+    ood_scores_max = df_preds_out.groupby(agg_col)[ood_col].max()
+
+    # Compute metrics in average, worst-case and best-case
+    metrics_avg = compute_all_ood_metrics(scores_in, ood_scores_avg, **metric_kwargs)
+    metrics_min = compute_all_ood_metrics(scores_in, ood_scores_min, **metric_kwargs)
+    metrics_max = compute_all_ood_metrics(scores_in, ood_scores_max, **metric_kwargs)
+
+    # Format
+    metrics = metrics_avg.keys()
+    metric_to_str = {}
+    for m in metrics_avg.keys():
+        if m == "auroc":
+            metric_to_str[m] = "{:.1f} ({:.1f}, {:.1f})".format(metrics_avg[m], metrics_min[m], metrics_max[m])
+        elif m == "fpr95tpr":
+            metric_to_str[m] = "{:.1f} ({:.1f})".format(metrics_avg[m], metrics_min[m])
+        else:
+            metric_to_str[m] = "{:.1f}".format(metrics_avg[m])
+
+    # Prepare return
+    agg_to_scores = {
+        "avg": metrics_avg,
+        "min": metrics_min,
+        "max": metrics_max,
+    }
+
+    return agg_to_scores, metric_to_str
+
+
+def compute_all_ood_metrics(
+        scores_in, scores_out,
+        metrics=("auroc", "fpr95tpr", "fnr100tnr"),
+        key_suffix=None,
+    ):
+    """
+    Compute OOD metrics for the given scores
+
+    Parameters
+    ----------
+    scores_in : array-like
+        ID scores
+    scores_out : array-like
+        OOD scores
+    base_metrics : list of str
+        List of metrics to compute in addition to fnr100
+    key_suffix : str, optional
+        Suffix to append to each metric name in dictionary
+
+    Returns
+    -------
+    dict
+        Dictionary containing the following metrics:
+            auroc: Area under the ROC curve
+            fpr95tpr: False positive rate at 95% true positive rate
+            fnr100tnr: False negative rate at 100% true negative rate
+    """
+    oodeel_metrics = [m for m in metrics if m != "fnr100tnr"]
+    curr_metrics = {}
+    # 1. AUROC or FPR/FNR at 1-99% TPR/TNR
+    if oodeel_metrics:
+        curr_metrics.update(bench_metrics((scores_in, scores_out), metrics=oodeel_metrics))
+
+    # 2. FNR @ 100% TNR
+    if "fnr100tnr" in metrics:
+        curr_metrics.update(compute_fnr100tnr(scores_in, scores_out))
+
+    # Append suffix if provided
+    if key_suffix:
+        curr_metrics = {f"{k}{key_suffix}": v for k, v in curr_metrics.items()}
+
+    # Convert each metric to a percentage
+    for name, metric_val in curr_metrics.items():
+        curr_metrics[name] = round(100 * float(metric_val), 1)
+
+    return curr_metrics
+
+
+def compute_fnr100tnr(scores_in, scores_out):
+    """
+    Compute False Negative Rate at 100% True Negative Rate
+
+    Parameters
+    ----------
+    scores_in : array-like
+        ID scores
+    scores_out : array-like
+        OOD scores
+
+    Returns
+    -------
+    dict
+        Mapping of "fnr100tnr" to value
+    """
+    max_id_score = max(scores_in)
+    scores_out = np.array(scores_out)
+    ret = {"fnr100tnr": float((scores_out <= max_id_score).mean())}
+    return ret
 
 
 ################################################################################
 #                               Helper Functions                               #
 ################################################################################
+def convert_to_dict_dataset(dataset, keys=None):
+    """
+    Convert torch Dataset to oodeel.DictDataset
+
+    Parameters
+    ----------
+    dataset : torch.utils.data.Dataset
+        PyTorch Dataset, where each item is a dictionary
+    keys : list, optional
+        List of keys to specify for each item (if tuple). If each item is a
+        dictionary, then the keys will be inferred from the first item
+
+    Returns
+    -------
+    oodeel.datasets.torch_data_handler.DictDataset
+        Dataset format used by oodeel for post-hoc evaluation
+    """
+    # Infer keys
+    if not keys:
+        first_item = dataset[0]
+        if not isinstance(first_item, dict):
+            raise RuntimeError(
+                "[convert_to_dict_dataset] Please provide `keys` explicitly, "
+                "if each dataset item is not a dict!"
+            )
+        keys = list(first_item.keys())
+
+    # Convert to DictDataset
+    dict_dataset = DictDataset(dataset, output_keys=keys)
+    return dict_dataset
+
+
 def load_image(img_path, img_mode=3):
     """
     Load image as tensor or numpy
@@ -704,27 +1156,6 @@ def create_save_dir_findings(eval_hparams: EvalHparams, **overwrite_kwargs):
     save_dir = os.path.join(dir_base, exp_name, dset, split)
     os.makedirs(save_dir, exist_ok=True)
 
-    return save_dir
-
-
-def create_save_dir_findings_peds_vs_adult(**kwargs):
-    """
-    Creates a directory path specifically for saving findings related to
-    pediatric versus adult CXR evaluations.
-
-    Parameters
-    ----------
-    **kwargs : dict, optional
-        Keyword arguments to pass into `create_base_save_dir`
-
-    Returns
-    -------
-    str
-        Path to the `PedsVsAdult_CXR` findings directory
-    """
-    base_dir = create_base_save_dir(constants.DIR_FINDINGS, **kwargs)
-    save_dir = os.path.join(base_dir, "PedsVsAdult_CXR")
-    os.makedirs(save_dir, exist_ok=True)
     return save_dir
 
 
@@ -928,24 +1359,15 @@ def extract_predictions_from_logits(out, idx_to_label=None):
     accum_ret = {}
 
     # Get index of predicted label
-    pred = torch.argmax(out, dim=1)
-    pred = int(pred.detach().cpu())
-
+    pred = torch.argmax(out, dim=1).detach().cpu().numpy()
     # Convert to probabilities
-    prob = F.softmax(out, dim=1)
-    prob_numpy = prob.detach().cpu().numpy().flatten()
-    # Store per-class probabilities
-    accum_ret["class_probs"] = json.dumps([round(i, 4) for i in prob_numpy.tolist()])
-    # Get probability of largest class
-    accum_ret["prob"] = round(prob_numpy.max(), 4)
+    prob = F.softmax(out, dim=1).detach().cpu().numpy()
 
-    # Get maximum activation
-    out = round(float(out.max().detach().cpu()), 4)
-    accum_ret["out"] = out
-
-    # Convert from encoded label to label name
-    pred_label = idx_to_label.get(pred, pred)
-    accum_ret["pred"] = pred_label
+    # Save class probabilities, probability, and predicted label
+    accum_ret["class_probs"] = [json.dumps([round(float(i), 4) for i in prob[i]]) for i in range(prob.shape[0])]
+    accum_ret["prob"] = [round(prob[i].max(), 4) for i in range(prob.shape[0])]
+    accum_ret["out"] = [round(float(out[i].max().detach().cpu()), 4) for i in range(out.shape[0])]
+    accum_ret["pred"] = [idx_to_label.get(pred[i], pred[i]) for i in range(pred.shape[0])]
 
     return accum_ret
 
@@ -993,9 +1415,9 @@ def infer_dset(eval_hparams: EvalHparams):
     # Load metadata
     # 1. Get training metadata
     # NOTE: Need to perform split in data module
-    dm = dataset.CXRDataModule(eval_hparams["data_hparams"])
+    dm = dataset.ViewDataModule(exp_hparams)
     dm.setup()
-    df_train = dm.df_train
+    df_train = dm.filter_metadata(split="train")
 
     # 2. Get evaluation split
     # CASE 1: Dataset is the same as in training
@@ -1003,14 +1425,26 @@ def infer_dset(eval_hparams: EvalHparams):
         df_split = dm.filter_metadata(dset=eval_hparams["dset"], split=eval_hparams["split"])
         if len(df_split) == 0:
             assert False, "Unexpected error! Filtered metadata is empty..."
-    # CASE 2: Dataset is different from the one in training
+    # CASE 2: HocusPOCUS dataset
+    elif eval_hparams["dset"].startswith("hocuspocus_"):
+        hp_dset = "_".join(eval_hparams["dset"].split("_")[1:])
+        hp_split = f"ood_{eval_hparams['split']}" if eval_hparams['split'] else None
+        load_metadata_kwargs = {"dataset_name": hp_dset, "split": hp_split}
+        if hp_dset.startswith("atlas"):
+            background = "_".join(hp_dset.split("_")[1:])
+            assert background in ["with_bg", "without_bg"]
+            load_metadata_kwargs["separate_background"] = (background == "without_bg")
+            load_metadata_kwargs["dataset_name"] = hp_dset.split("_")[0]
+        assert load_metadata_kwargs["dataset_name"] in ["atlas", "quality", "noise"]
+        df_split = load_hocuspocus_metadata(**load_metadata_kwargs)
+        df_split["dset"] = hp_dset
+    # CASE 3: Dataset is different from the one in training
     else:
         # Load metadata
         # NOTE: When doing inference, do not filter negatives by default
         df_split = dataset.load_metadata(
             dset=eval_hparams["dset"],
             label_col=exp_hparams["label_col"],
-            filter_negative=False,
         )
         # Filter on split
         df_split = df_split[df_split["split"] == eval_hparams["split"]]
@@ -1019,24 +1453,33 @@ def infer_dset(eval_hparams: EvalHparams):
     df_split = df_split.reset_index(drop=True)
     # Add temporary label column
     label_col = exp_hparams["label_col"]
+    unique_labels, unique_enc_labels = dm.get_unique_labels()
     if label_col not in df_split.columns:
         LOGGER.info(
             f"[Infer] Dset `{eval_hparams['dset']}` is missing label columns "
             f"`{label_col}`! Inserting placeholder..."
         )
         df_split[label_col] = -1.
+    elif not set(df_split[label_col].unique().tolist()).issubset(set(unique_labels)) \
+            and not set(df_split[label_col].unique().tolist()).issubset(set(unique_enc_labels)):
+        LOGGER.info(
+            f"[Infer] Dset `{eval_hparams['dset']}` has invalid labels in "
+            f"`{label_col}`! Inserting placeholder..."
+        )
+        df_split[label_col] = -1.
 
-    # Define CXR dataset to load data
-    train_dataset = dataset.ViewDatasetDataFrame(df_train, exp_hparams)
-    infer_dataset = dataset.ViewDatasetDataFrame(df_split, exp_hparams)
+    # Define dataset to load data
+    train_dataset = dataset.ViewDatasetDataframe(df_train, exp_hparams)
+    infer_dataset = dataset.ViewDatasetDataframe(df_split, exp_hparams)
 
     # Store model predictions
-    df_preds = predict_with_dataset(model, dataset)
+    df_preds = predict_with_dataset(model, infer_dataset)
     df_split = pd.concat([df_split, df_preds], axis=1)
 
     # Compute OOD scores
-    df_ood_scores = pd.DataFrame(compute_ood_scores(model, infer_dataset, train_dataset))
-    df_split = pd.concat([df_split, df_ood_scores], axis=1)
+    df_scores_out = pd.DataFrame(compute_scores_out(model.network, infer_dataset, train_dataset))
+    df_scores_out = df_scores_out.round(decimals=5)
+    df_split = pd.concat([df_split, df_scores_out], axis=1)
 
     # Save predictions
     df_split.to_csv(pred_save_path, index=False)
@@ -1048,8 +1491,5 @@ def infer_dset(eval_hparams: EvalHparams):
 if __name__ == "__main__":
     Fire({
         "main": EvalHparams,
-        "check_adult_fpr_same": eval_are_adults_over_predicted_same_source,
-        "check_adult_fpr_diff": eval_are_adults_over_predicted_different_source,
-        "check_child_fpr": eval_are_children_over_predicted_vindr_pcxr,
-        "impact_of_hm": eval_impact_of_histogram_matching_on_vindr_pcxr,
+        "create_table_1": create_table_1,
     })

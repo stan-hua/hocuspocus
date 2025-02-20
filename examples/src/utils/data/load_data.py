@@ -11,7 +11,7 @@ import logging
 
 # Custom libraries
 from config import constants
-from src.utils.data.dataset import ViewDatamodule
+from src.utils.data.dataset import ViewDataModule
 
 
 ################################################################################
@@ -71,7 +71,7 @@ def setup_data_module(hparams=None, use_defaults=False,
     all_hparams.update(overwrite_hparams)
 
     # 1. Instantiate data module
-    dm = ViewDatamodule(all_hparams)
+    dm = ViewDataModule(all_hparams)
     dm.setup()
 
     # Modify hyperparameters in-place to store training/val/test set sizes

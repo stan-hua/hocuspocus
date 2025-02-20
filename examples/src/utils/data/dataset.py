@@ -63,9 +63,9 @@ DEFAULT_DATALOADER_PARAMS = {
 ################################################################################
 #                             Data Module Classes                              #
 ################################################################################
-class ViewDatamodule(L.LightningDataModule):
+class ViewDataModule(L.LightningDataModule):
     """
-    ViewDatamodule class.
+    ViewDataModule class.
 
     Note
     ----
@@ -75,7 +75,7 @@ class ViewDatamodule(L.LightningDataModule):
     def __init__(self, hparams,
                  default_dl_params=DEFAULT_DATALOADER_PARAMS):
         """
-        Initialize ViewDatamodule object.
+        Initialize ViewDataModule object.
 
 
         Parameters
@@ -125,6 +125,7 @@ class ViewDatamodule(L.LightningDataModule):
         self.df = load_metadata(
             dset=hparams["dset"],
             label_col=label_col,
+            exclude_labels=self.my_hparams.get("exclude_labels"),
             encode_label=True,
             dropna=not hparams.get("keep_null"),
         )
@@ -463,6 +464,32 @@ class ViewDatamodule(L.LightningDataModule):
         return len(self.filter_metadata(split=split))
 
 
+    def get_unique_labels(self):
+        """
+        Retrieve unique labels for the dataset and encode them.
+
+        Retrieves the labels for the specified dataset and label column from the
+        constants. Optionally excludes any labels specified in the `exclude_labels`
+        parameter. Encodes the remaining labels as integers.
+
+        Returns
+        -------
+        tuple
+            A tuple containing a list of unique labels and a list of their encoded
+            integer representations.
+        """
+        dset = self.my_hparams["dset"]
+        label_col = self.my_hparams["label_col"]
+
+        # Get labels
+        labels = get_valid_labels(self.my_hparams)
+
+        # Encode labels
+        encoded_labels = [idx for idx in range(len(labels))]
+
+        return labels, encoded_labels
+
+
     def compute_class_weights(self, split="train"):
         """
         Compute class weights based on class distribution in data split.
@@ -479,11 +506,10 @@ class ViewDatamodule(L.LightningDataModule):
         """
         df_split = self.df[self.df["split"] == split]
 
-        # Get labels
-        dset = self.my_hparams["dset"]
+        # Get valid labels and encoded labels
         label_col = self.my_hparams["label_col"]
-        labels = constants.DSET_TO_COL_TO_CLASSES[dset][label_col]
-        encoded_labels = [idx for idx in range(len(labels))]
+        labels, encoded_labels = self.get_unique_labels()
+
         # Use encode labels, if data is already encoded
         unique_labels = df_split[label_col].unique().tolist()
         if set(encoded_labels).issubset(set(unique_labels)):
@@ -560,8 +586,17 @@ class ViewDatasetDataframe(torch.utils.data.Dataset):
         image_id = row[constants.ID_COL]
         assert label is not None, f"Image `{image_id}` has an invalid `{label_col}` label!"
 
+        # Get image path
+        if "dir_name" in row and "filename" in row:
+            img_path = os.path.join(row["dir_name"], row["filename"])
+        elif "path" in row:
+            img_path = row["path"]
+        elif "filename" in row:
+            img_path = row["filename"]
+        else:
+            raise RuntimeError("None of (path, filename, dir_name) were found in metadata row!")
+
         # Load image
-        img_path = os.path.join(row["dir_name"], row["filename"])
         X = utils.load_image(
             img_path,
             type_to_transforms=self.transforms,
@@ -569,11 +604,17 @@ class ViewDatasetDataframe(torch.utils.data.Dataset):
             stretch_contrast=self.hparams.get("stretch_contrast", False),
         )
 
+        # Convert label to integer
+        store_label = label
+        if isinstance(store_label, str) and store_label.isnumeric():
+            store_label = int(store_label)
+        elif isinstance(store_label, float):
+            store_label = int(store_label)
+
         # Store data
-        # NOTE: Assumes label is integer 0 or 1
         ret = {
-            "img": ret,
-            "label": int(label),
+            "img": X,
+            "label": store_label,
             constants.ID_COL: image_id,
             "dset": row["dset"],
             "split": row["split"],
@@ -608,7 +649,8 @@ class ViewDatasetDataframe(torch.utils.data.Dataset):
 ################################################################################
 #                               Helper Functions                               #
 ################################################################################
-def load_metadata(dset="peds_renal_sickkids", label_col="label", encode_label=False, dropna=False):
+def load_metadata(dset="peds_renal_sickkids", label_col="label",
+                  exclude_labels=None, encode_label=False, dropna=False):
     """
     Load a metadata table for a specific dataset.
 
@@ -618,6 +660,8 @@ def load_metadata(dset="peds_renal_sickkids", label_col="label", encode_label=Fa
         Name of the dataset
     label_col : str, optional
         Name of the column containing labels
+    exclude_labels : list, optional
+        List of labels to exclude
     encode_label : bool, optional
         If True, encode label
     dropna : bool, optional
@@ -630,7 +674,9 @@ def load_metadata(dset="peds_renal_sickkids", label_col="label", encode_label=Fa
     """
     assert dset in constants.DIR_METADATA_MAP, \
         f"Unknown dataset: {dset}. List of valid datasets: {constants.DIR_METADATA_MAP.keys()}"
-    df_metadata = pd.read_csv(constants.DIR_METADATA_MAP[dset])
+    metadata_path = constants.DIR_METADATA_MAP[dset]
+    assert metadata_path is not None, f"Dataset ({dset}) does not have loadable metadata!"
+    df_metadata = pd.read_csv(metadata_path)
 
     # Ensure dataset is stored
     if "dset" not in df_metadata.columns:
@@ -657,14 +703,21 @@ def load_metadata(dset="peds_renal_sickkids", label_col="label", encode_label=Fa
         df_metadata[label_col] = df_metadata["view"].map(lambda x: " ".join(x.split(" ")[1:]))
 
     # TODO: Consider removing
-    elif dset == "peds_renal_stanford":
-        # Use Stanford data entirely for testing
+    # Use Sinai / Stanford data entirely for testing
+    elif dset in ["peds_renal_stanford", "fetal_sinai"]:
         df_metadata["split"] = None
         df_metadata.loc[df_metadata[label_col].notnull(), "split"] = "test"
 
     # Encode label
     if encode_label:
-        encode_labels(df_metadata, {"label_col": label_col, "dset": dset})
+        encode_labels(
+            df_metadata,
+            hparams={
+                "label_col": label_col,
+                "dset": dset,
+                "exclude_labels": exclude_labels,
+            }
+        )
 
     # Drop rows with missing labels, if specified
     if dropna:
@@ -799,7 +852,6 @@ def encode_labels(df_metadata, hparams):
     hparams : dict
         Hyperparameters including dataset and label column
     """
-    dset = hparams["dset"]
     label_col = hparams["label_col"]
 
     # Skip, if column is already integer
@@ -807,10 +859,40 @@ def encode_labels(df_metadata, hparams):
         LOGGER.info("Label column is already encoded! Skipping...")
         return
 
+    # Get valid labels
+    labels = get_valid_labels(hparams)
+
     # Map label to known classes
-    valid_labels = constants.DSET_TO_COL_TO_CLASSES[dset][label_col]
-    label_to_idx = {label: idx for idx, label in enumerate(valid_labels)}
+    label_to_idx = {label: idx for idx, label in enumerate(labels)}
     df_metadata[label_col] = df_metadata[label_col].map(label_to_idx.get)
+
+
+def get_valid_labels(hparams):
+    """
+    Retrieve valid labels for the dataset and label column from the constants.
+    Optionally excludes any labels specified in the `exclude_labels` parameter.
+
+    Parameters
+    ----------
+    hparams : dict
+        Experiment hyperparameters
+
+    Returns
+    -------
+    list of str
+        List of valid labels
+    """
+    dset = hparams["dset"]
+    label_col = hparams["label_col"]
+    exclude_labels = hparams.get("exclude_labels")
+
+    # Get valid labels
+    labels = constants.DSET_TO_COL_TO_CLASSES[dset][label_col]
+    if exclude_labels:
+        assert isinstance(exclude_labels, list), "`exclude_labels` must be a list"
+        labels = [label for label in labels if label not in exclude_labels]
+
+    return labels
 
 
 ################################################################################
