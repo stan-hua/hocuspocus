@@ -701,12 +701,14 @@ def load_metadata(dset="peds_renal_sickkids", label_col="label",
         df_metadata["side"] = df_metadata["view"].map(lambda x: x.split(" ")[0].capitalize())
         # Use only anatomical plane
         df_metadata[label_col] = df_metadata["view"].map(lambda x: " ".join(x.split(" ")[1:]))
-
-    # TODO: Consider removing
-    # Use Sinai / Stanford data entirely for testing
-    elif dset in ["peds_renal_stanford", "fetal_sinai"]:
+    # CASE 2: Data entirely for testing
+    elif dset in ["peds_renal_stanford", "fetal_africa", "fetal_sinai"]:
         df_metadata["split"] = None
         df_metadata.loc[df_metadata[label_col].notnull(), "split"] = "test"
+
+    # Add country for Fetal Africa dataset
+    if dset == "fetal_africa":
+        df_metadata["country"] = df_metadata["patient_id"].str.split("_").str[1]
 
     # Encode label
     if encode_label:

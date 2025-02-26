@@ -357,6 +357,9 @@ class ModelWrapper(L.LightningModule):
             dset = self.hparams["dset"]
             label_col = self.hparams["label_col"]
             labels = constants.DSET_TO_COL_TO_CLASSES[dset][label_col]
+            # Remove OOD labels
+            ood_labels = self.hparams.get("exclude_labels")
+            labels = [l for l in labels if not ood_labels or l not in ood_labels]
             self.logger.experiment.log_confusion_matrix(
                 y_true=torch.cat([o["y_true"] for o in outputs]),
                 y_predicted=torch.cat([o["y_pred"] for o in outputs]),
@@ -391,7 +394,9 @@ class ModelWrapper(L.LightningModule):
         if self.hparams.get("use_comet_logger"):
             dset = self.hparams["dset"]
             label_col = self.hparams["label_col"]
-            labels = constants.DSET_TO_COL_TO_CLASSES[dset][label_col]
+            # Remove OOD labels
+            ood_labels = self.hparams.get("exclude_labels")
+            labels = [l for l in labels if not ood_labels or l not in ood_labels]
             self.logger.experiment.log_confusion_matrix(
                 y_true=torch.cat([o["y_true"] for o in outputs]),
                 y_predicted=torch.cat([o["y_pred"] for o in outputs]),

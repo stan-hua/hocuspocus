@@ -6,6 +6,7 @@ Description: Used to evaluate a trained model's performance on other view
 """
 
 # Standard libraries
+import ast
 import math
 import json
 import logging
@@ -33,7 +34,7 @@ from tqdm import tqdm
 
 # Custom libraries
 from config import constants
-from src.utils.data import load_data, dataset, utils as data_utils, viz_data
+from src.utils.data import load_data, dataset, utils as data_utils, viz_utils
 from src.utils.model import load_model
 
 
@@ -86,18 +87,18 @@ OOD_METHODS = {
     # Logit-Based Methods
     # "ODIN": ODIN(),
     # "Gram": Gram(),
-    "MSP": MLS(output_activation="softmax"),
-    "Entropy": Entropy(),
-    "Energy": Energy(),
+    # "MSP": MLS(output_activation="softmax"),
+    # "Entropy": Entropy(),
+    # "Energy": Energy(),
     "MLS": MLS(),
-    "GEN": GEN(),
+    # "GEN": GEN(),
 
-    # Feature-Based Methods
-    "Mahalanobis": Mahalanobis(eps=0.002),  # requires features & ID data
-    "DKNN": DKNN(nearest=50),     # requires features & ID data
-    "VIM": VIM(princ_dims=500),   # requires features & ID data
-    "SHE": SHE(),                   # requires features & ID data
-    "RMDS": RMDS(),                 # requires features & ID data
+    # # Feature-Based Methods
+    # "Mahalanobis": Mahalanobis(eps=0.002),  # requires features & ID data
+    # "DKNN": DKNN(nearest=50),     # requires features & ID data
+    # "VIM": VIM(princ_dims=500),   # requires features & ID data
+    # "SHE": SHE(),                   # requires features & ID data
+    # "RMDS": RMDS(),                 # requires features & ID data
 }
 
 OOD_LOGIT_COLS = ["ood-msp", "ood-entropy", "ood-energy", "ood-mls", "ood-gen"]
@@ -343,7 +344,17 @@ class EvalHparams:
         pd.DataFrame
             Processed DataFrame of predictions
         """
+        # NOTE: Perform dataset-specific filtering, if implemented
         df_pred = data_utils.filter_metadata(dset, df_pred)
+
+        # If knee dataset, remove side from view label
+        if dset == "adult_knee" and df_pred["view"].str.startswith("left ").any():
+            df_pred["view"] = df_pred["view"].map(
+                lambda x: " ".join(x.split(" ")[1:])
+                if x.startswith("left ") or x.startswith("right ")
+                else x
+            )
+
         return df_pred
 
 
@@ -556,7 +567,7 @@ def compute_scores_out(model, test_dataset, train_dataset=None, batch_size=16):
 
 
 ################################################################################
-#                              Specific Questions                              #
+#                               Specific Figures                               #
 ################################################################################
 def create_table_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
     # Default arguments
@@ -567,32 +578,152 @@ def create_table_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
     ]
 
     # For each experiment, compute stratified metrics over HP-Atlas, HP-Quality and HP-Noise
-    exp_name_to_metrics = {}
+    hp_to_accum_tables = defaultdict(list)
     for exp_name in exp_names:
         # Load experiment hyperparameters
         eval_hparams = EvalHparams(exp_name=exp_name)
         eval_hparams.load_hyperparameters()
-        df_atlas = stratify_hp_atlas_metrics(eval_hparams, **kwargs)
-        df_quality = stratify_hp_quality_metrics(eval_hparams, **kwargs)
-        df_noise = stratify_hp_noise_metrics(eval_hparams, **kwargs)
-        df_atlas["OOD Dataset"] = "Atlas"
-        df_quality["OOD Dataset"] = "Quality"
-        df_noise["OOD Dataset"] = "Noise"
-        df_metrics = pd.concat([df_atlas, df_quality, df_noise]).dropna(axis=1)
-        df_metrics = df_metrics.reset_index().set_index(["OOD Dataset", "Category"])
-        df_metrics = df_metrics[["auroc", "fpr95tpr", "fnr100tnr"]]
+        hp_to_accum_tables["HP-A"].append(stratify_hp_atlas_metrics(eval_hparams, **kwargs).T)
+        hp_to_accum_tables["HP-Q"].append(stratify_hp_quality_metrics(eval_hparams, **kwargs).T)
+        hp_to_accum_tables["HP-N"].append(stratify_hp_noise_metrics(eval_hparams, **kwargs).T)
+
+    # 1. HP-Atlas
+    hp_name_to_save_name = {
+        "HP-A": "table_1-atlas.csv",
+        "HP-Q": "table_1-quality.csv",
+        "HP-N": "table_1-noise.csv",
+    }
+    for hp_name, save_name in hp_name_to_save_name.items():
+        df_metrics = pd.concat(hp_to_accum_tables[hp_name]).dropna(axis=0)
+        # Save to directory, if specified
+        if save_dir:
+            save_path = os.path.join(save_dir, save_name)
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+            df_metrics.to_csv(save_path)
+
+
+def create_table_3(save_dir=constants.DIR_FINDINGS, **kwargs):
+    accum_tables = []
+    # 1. Knee Dataset
+    df_knee = create_table_3_knee(**kwargs)
+    df_knee["dset"] = "K-JoCo"
+    accum_tables.append(df_knee)
+
+    # 2. Maternal-Fetal Dataset
+    df_fetal = create_table_3_maternal_fetal(**kwargs)
+    df_fetal["dset"] = "MF-Spain"
+    accum_tables.append(df_fetal)
+
+    # 3. Pediatric Renal Dataset (SickKids)
+    df_renal_sickkids = create_table_3_peds_renal(dset=None, **kwargs)
+    df_renal_sickkids["dset"] = "PR-Private-1"
+    accum_tables.append(df_renal_sickkids)
+
+    # 4. Pediatric Renal Dataset (Stanford)
+    df_renal_stanford = create_table_3_peds_renal(dset="peds_renal_stanford", **kwargs)
+    df_renal_stanford["dset"] = "PR-Private-2"
+    accum_tables.append(df_renal_stanford)
+
+    # Save to directory, if specified
+    if save_dir:
+        save_path = os.path.join(save_dir, "table_2.csv")
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        pd.concat(accum_tables).to_csv(save_path)
+
+    return
+
+
+def create_table_4(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
+    # Default arguments
+    exp_names = exp_names or [
+        "exp_adult_knee-baseline-aug",
+        "exp_fetal-baseline-aug",
+        "exp_peds_renal_sickkids-baseline-aug",
+    ]
+
+    # For each experiment, compute stratified metrics over HP-Atlas, HP-Quality and HP-Noise
+    exp_name_to_metrics = {}
+    for exp_name in exp_names:
+        df_metrics = create_table_4_generic(exp_name, **kwargs)
         exp_name_to_metrics[exp_name] = df_metrics
         # Save to directory, if specified
         if save_dir:
-            save_path = os.path.join(save_dir, exp_name, "table_1.csv")
+            save_path = os.path.join(save_dir, exp_name, "table_3.csv")
             os.makedirs(os.path.dirname(save_path), exist_ok=True)
             df_metrics.to_csv(save_path)
 
     return exp_name_to_metrics
 
 
+def create_figure_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
+    # Prepare figure
+    viz_utils.set_theme(tick_scale=2.3, figsize=(35, 10), style="white")
+    fig, axs = plt.subplots(1, 3)
+
+    # Create 3 subplots
+    create_figure_1_knee_plot(ax=axs[0])
+    create_figure_1_maternal_fetal_plot(ax=axs[1])
+    create_figure_1_peds_renal_plot(ax=axs[2])
+
+    # Save figure
+    plt.subplots_adjust(wspace=0.8)
+    os.makedirs(save_dir, exist_ok=True)
+    fig.savefig(os.path.join(save_dir, "fig1.svg"), bbox_inches="tight")
+    plt.close()
+
+
+def get_hocuspocus_validation_thresholds(eval_hparams, split="val", ood_col="ood-mls"):
+    """
+    Compute the optimal threshold on the validation set of the ID dataset using
+    HocusPocus as the OOD dataset.
+
+    Parameters
+    ----------
+    eval_hparams : EvalHparams
+        Experiment evaluation hyperparameters
+    split : str
+        Data split to use, by default "val"
+    ood_col : str
+        Name of OOD score column to use, by default "ood-mls"
+
+    Returns
+    -------
+    float
+        Optimal threshold
+    """
+    id_dset = eval_hparams.exp_hparams["dset"]
+    ood_dset = "hocuspocus_atlas_without_bg"
+
+    # Load inference for ID and OOD dataset
+    df_preds_in = eval_hparams.get_predictions(dset=id_dset, split=split)
+    df_preds_out = eval_hparams.get_predictions(dset=ood_dset, split=split)
+
+    # If dataset is renal, remove renal ultrasound from OOD set
+    if "renal" in id_dset:
+        print("Removing renal labels...")
+        df_preds_out = df_preds_out[~df_preds_out["view"].str.contains("renal")] 
+
+    # Concatenate scores
+    values = df_preds_in[ood_col].tolist() + df_preds_out[ood_col].tolist()
+    labels = ([0] * len(df_preds_in)) + ([1] * len(df_preds_out))
+
+    # Compute FPR/TPR at different thresholds
+    fpr, tpr, thresholds = skmetrics.roc_curve(labels, values)
+
+    # Compute optimal threshold from Youden's index
+    youden_index = tpr - fpr
+    idx = np.argmax(youden_index)
+    optimal_threshold = thresholds[idx]
+
+    # Print metrics
+    opt_tpr = tpr[idx]
+    opt_tnr = 1 - fpr[idx]
+    print(f"Optimal threshold: {optimal_threshold} (TPR: {opt_tpr}, TNR: {opt_tnr})")
+    return optimal_threshold
+
+
 ################################################################################
-#                           Metric Helper Functions                            #
+#                           Table 1 Helper Functions                           #
 ################################################################################
 def stratify_hp_atlas_metrics(eval_hparams, split="test", ood_col="ood-mls"):
     """
@@ -635,7 +766,8 @@ def stratify_hp_atlas_metrics(eval_hparams, split="test", ood_col="ood-mls"):
         df_metric_views[df_metric_views[metric_col] == min_auroc],
         df_metric_views[df_metric_views[metric_col] == max_auroc],
     ])
-    df_metric_views["Category"] = ["Worst View", "Best View"]
+    df_metric_views["view"] = df_metric_views.index 
+    df_metric_views.index = ["Worst View", "Best View"]
 
     # 2. Adult/Peds Images
     df_ood_curr = df_preds_out.copy()
@@ -762,19 +894,19 @@ def stratify_hp_noise_metrics(eval_hparams, split="test", ood_col="ood-mls"):
 
     # 1. Ultrasound Foreground Shape
     df_ood_curr = df_preds_out.copy()
-    df_ood_curr["Category"] = df_ood_curr["cone_angle"].map(lambda x: "Rectangle-Shape" if x == 0 else "Cone-Shape")
+    df_ood_curr["Category"] = df_ood_curr["cone_angle"].map(lambda x: "Rectangle" if x == 0 else "Cone")
     df_metric_shape = compute_grouped_ood_metrics(
         df_preds_in, df_ood_curr,
         groupby="Category",
         **shared_kwargs,
-    ).loc[["Rectangle-Shape", "Cone-Shape"]]
+    ).loc[["Rectangle", "Cone"]]
 
     # 2. Simulated Noise Intensity
     map_score = {
         0.1: "Low",
         0.5: "Low",
-        1.: "Medium",
-        2.: "Medium",
+        1.: "High",
+        2.: "High",
         4.: "High",
     }
     df_ood_curr = df_preds_out.copy()
@@ -783,7 +915,7 @@ def stratify_hp_noise_metrics(eval_hparams, split="test", ood_col="ood-mls"):
         df_preds_in, df_ood_curr,
         groupby="Category",
         **shared_kwargs,
-    ).loc[["Low", "Medium", "High"]]
+    ).loc[["Low", "High"]]
 
     # 3. All Images
     df_metrics_all = pd.DataFrame([compute_all_ood_metrics(
@@ -806,6 +938,629 @@ def stratify_hp_noise_metrics(eval_hparams, split="test", ood_col="ood-mls"):
     return df_metrics
 
 
+################################################################################
+#                           Table 2 Helper Functions                           #
+################################################################################
+def create_table_3_knee(exp_name=None, split="test", ood_col="ood-mls"):
+    """
+    Create table 2 metrics for the Adult Knee dataset. Specifically, compares
+    at different levels of osteoarthritis.
+
+    Note
+    ----
+    At different disease condition levels, computes FPR for seen class and
+    accuracy difference for those identified as ID vs. OOD.
+
+    Parameters
+    ----------
+    exp_name : str, optional
+        Experiment name
+    split : str, optional
+        Data split to use, by default "test"
+    ood_col : str, optional
+        Name of OOD score column to use, by default "ood-mls"
+
+    Returns
+    -------
+    pd.DataFrame
+        Table contianins FPR and accuracy diff for each condition level
+    """
+    # Load experiment
+    exp_name = exp_name or "exp_adult_knee-baseline-aug"
+    eval_hparams = EvalHparams(exp_name=exp_name)
+    eval_hparams.load_hyperparameters()
+
+    # Get OOD threshold, set by validation set
+    score_threshold = get_hocuspocus_validation_thresholds(eval_hparams, ood_col=ood_col)
+    filter_str = f"`{ood_col}` <= {score_threshold}"
+
+    # Get ID test predictions
+    id_dset = eval_hparams.exp_hparams["dset"]
+    df_preds = eval_hparams.get_predictions(dset=id_dset, split=split)
+
+    # Assign OOD prediction
+    df_preds["is_ood_pred"] = (df_preds[ood_col] > score_threshold)
+
+    # Remove images with invalid OA grades
+    remove_mask = ~df_preds["oa_severity"].isin(["No image to read", "Total joint replacement"])
+    df_preds = df_preds[remove_mask].copy()
+
+    # Get ID labels and mapping from encoded prediction to label
+    id_labels = get_id_labels(eval_hparams.exp_hparams)
+    idx_to_label = {idx: label for idx, label in enumerate(id_labels)}
+
+    # Filter on seen classes
+    df_preds = df_preds[df_preds["view"].isin(id_labels)].copy()
+
+    # Map predictions to view labels
+    df_preds["pred_view"] = df_preds["pred"].map(lambda x: idx_to_label[int(x)])
+    df_preds["is_correct"] = df_preds["view"] == df_preds["pred_view"]
+
+    ############################################################################
+    #                         False Positive Rate                              #
+    ############################################################################
+    # Compute FPR for subsets of the data by condition
+    prop_to_perc = lambda x: round(x * 100, 2)
+    cond_order = ['No OA', 'Questionable OA', 'Mild OA', 'Moderate OA', 'Severe OA']
+    fpr_by_cond = df_preds.groupby("oa_severity")["is_ood_pred"].mean()
+    fpr_by_cond = prop_to_perc(fpr_by_cond)[cond_order]
+    fpr_by_cond.name = "id_fpr"
+
+    ############################################################################
+    #                               Accuracy                                   #
+    ############################################################################
+    # Compute difference in accuracy between ID and OOD for subsets
+    acc_diff_by_cond = df_preds.groupby("oa_severity").apply(
+        lambda df: df[~df["is_ood_pred"]]["is_correct"].mean() - df[df["is_ood_pred"]]["is_correct"].mean()
+    )
+    acc_diff_by_cond = prop_to_perc(acc_diff_by_cond)[cond_order]
+    acc_diff_by_cond.name = "id_ood-acc_diff"
+
+    # Concatenate
+    df_table = pd.concat([fpr_by_cond, acc_diff_by_cond], axis=1)
+
+    return df_table
+
+
+def create_table_3_maternal_fetal(exp_name=None, split="test", ood_col="ood-mls"):
+    """
+    Create table 2 metrics for the Maternal-Fetal (Sinai) dataset. Specifically
+    compares healthy vs. anencephaly fetal head images
+
+    Note
+    ----
+    At different disease condition levels, computes FPR for seen class and
+    accuracy difference for those identified as ID vs. OOD.
+
+    Parameters
+    ----------
+    exp_name : str, optional
+        Experiment name
+    split : str, optional
+        Data split to use, by default "test"
+    ood_col : str, optional
+        Name of OOD score column to use, by default "ood-mls"
+
+    Returns
+    -------
+    pd.DataFrame
+        Table contianins FPR and accuracy diff for each condition level
+    """
+    # Load experiment
+    exp_name = exp_name or "exp_fetal-baseline-aug"
+    eval_hparams = EvalHparams(exp_name=exp_name)
+    eval_hparams.load_hyperparameters()
+
+    # Get OOD threshold, set by validation set
+    score_threshold = get_hocuspocus_validation_thresholds(eval_hparams, ood_col=ood_col)
+    filter_str = f"`{ood_col}` <= {score_threshold}"
+
+    # Get Sinai predictions
+    ood_dset = "fetal_sinai"
+    df_preds = eval_hparams.get_predictions(dset=ood_dset, split=split)
+
+    # TODO: Average over OOD scores for multiple images per patient
+
+    # Assign OOD prediction
+    df_preds["is_ood_pred"] = (df_preds[ood_col] > score_threshold)
+
+    # Get ID labels and mapping from encoded prediction to label
+    id_labels = get_id_labels(eval_hparams.exp_hparams)
+    idx_to_label = {idx: label for idx, label in enumerate(id_labels)}
+
+    # Filter on seen classes
+    # df_preds = df_preds[df_preds["view"].isin(id_labels)].copy()
+    # Filter only on fetal brain images
+    df_preds = df_preds[df_preds["view"] == "fetal_brain"].copy()
+
+    # Map predictions to view labels
+    df_preds["pred_view"] = df_preds["pred"].map(lambda x: idx_to_label[int(x)])
+    df_preds["is_correct"] = df_preds["view"] == df_preds["pred_view"]
+
+    ############################################################################
+    #                         False Positive Rate                              #
+    ############################################################################
+    # Compute FPR for subsets of the data by condition
+    prop_to_perc = lambda x: round(x * 100, 2)
+    cond_order = [False, True]
+    fpr_by_cond = df_preds.groupby("has_anencephaly")["is_ood_pred"].mean()
+    fpr_by_cond = prop_to_perc(fpr_by_cond)[cond_order]
+    fpr_by_cond.name = "id_fpr"
+
+    ############################################################################
+    #                               Accuracy                                   #
+    ############################################################################
+    # Compute difference in accuracy between ID and OOD for subsets
+    acc_diff_by_cond = df_preds.groupby("has_anencephaly").apply(
+        lambda df: df[~df["is_ood_pred"]]["is_correct"].mean() - df[df["is_ood_pred"]]["is_correct"].mean()
+    )
+    acc_diff_by_cond = prop_to_perc(acc_diff_by_cond)[cond_order]
+    acc_diff_by_cond.name = "id_ood-acc_diff"
+
+    # Concatenate
+    df_table = pd.concat([fpr_by_cond, acc_diff_by_cond], axis=1)
+
+    return df_table
+
+
+def create_table_3_peds_renal(exp_name=None, dset=None, split="test", ood_col="ood-mls"):
+    """
+    Create table 2 metrics for the Peds Renal (SickKids/Stanford) dataset.
+    Specifically compares no vs. mild vs. severe hydronephrosis
+
+    Note
+    ----
+    At different disease condition levels, computes FPR for seen class and
+    accuracy difference for those identified as ID vs. OOD.
+
+    Parameters
+    ----------
+    exp_name : str, optional
+        Experiment name
+    dset : str, optional
+        Dataset whose predictions to load instead of ID dataset
+    split : str, optional
+        Data split to use, by default "test"
+    ood_col : str, optional
+        Name of OOD score column to use, by default "ood-mls"
+
+    Returns
+    -------
+    pd.DataFrame
+        Table contianins FPR and accuracy diff for each condition level
+    """
+    # Load experiment
+    exp_name = exp_name or "exp_peds_renal_sickkids-baseline-aug"
+    eval_hparams = EvalHparams(exp_name=exp_name)
+    eval_hparams.load_hyperparameters()
+
+    # Get OOD threshold, set by validation set
+    score_threshold = get_hocuspocus_validation_thresholds(eval_hparams, ood_col=ood_col)
+    filter_str = f"`{ood_col}` <= {score_threshold}"
+
+    # Get predictions
+    dset = dset or eval_hparams.exp_hparams["dset"]
+    df_preds = eval_hparams.get_predictions(dset=dset, split=split)
+
+    # Keep only kidney images
+    valid_labels = ["Sagittal", "Transverse"]
+    df_preds = df_preds[df_preds["view"].isin(valid_labels)].copy()
+
+    # Drop samples without HN labels
+    df_preds = df_preds.dropna(subset=["hn", "surgery"])
+
+    # Get ID labels and mapping from encoded prediction to label
+    id_labels = get_id_labels(eval_hparams.exp_hparams)
+    idx_to_label = {idx: label for idx, label in enumerate(id_labels)}
+
+    # Filter on seen classes
+    df_preds = df_preds[df_preds["view"].isin(id_labels)].copy()
+
+    # Map predictions to view labels
+    df_preds["pred_view"] = df_preds["pred"].map(lambda x: idx_to_label[int(x)])
+    df_preds["is_correct"] = df_preds["view"] == df_preds["pred_view"]
+
+    # Assign condition
+    df_preds["condition"] = None
+    hn_mask = df_preds["hn"].astype(bool)
+    surgery_mask = df_preds["surgery"].astype(bool)
+    df_preds.loc[~hn_mask, "condition"] = "No HN"
+    df_preds.loc[hn_mask&~surgery_mask, "condition"] = "Mild HN"
+    df_preds.loc[hn_mask&surgery_mask, "condition"] = "Severe HN"
+
+    cond_order = ["No HN", "Mild HN", "Severe HN"]
+
+    # Assign OOD prediction
+    df_preds["is_ood_pred"] = (df_preds[ood_col] > score_threshold)
+
+    ############################################################################
+    #                         False Positive Rate                              #
+    ############################################################################
+    # Compute FPR for subsets of the data by condition
+    prop_to_perc = lambda x: round(x * 100, 2)
+    fpr_by_cond = df_preds.groupby("condition")["is_ood_pred"].mean()
+    fpr_by_cond = prop_to_perc(fpr_by_cond)[cond_order]
+    fpr_by_cond.name = "id_fpr"
+
+    ############################################################################
+    #                               Accuracy                                   #
+    ############################################################################
+    # Compute difference in accuracy between ID and OOD for subsets
+    acc_diff_by_cond = df_preds.groupby("condition").apply(
+        lambda df: df[~df["is_ood_pred"]]["is_correct"].mean() - df[df["is_ood_pred"]]["is_correct"].mean()
+    )
+    acc_diff_by_cond = prop_to_perc(acc_diff_by_cond)[cond_order]
+    acc_diff_by_cond.name = "id_ood-acc_diff"
+
+    # Concatenate
+    df_table = pd.concat([fpr_by_cond, acc_diff_by_cond], axis=1)
+
+    return df_table
+
+
+################################################################################
+#                           Table 3 Helper Functions                           #
+################################################################################
+def create_table_4_generic(exp_name, split="test", ood_col="ood-mls"):
+    # Load experiment
+    eval_hparams = EvalHparams(exp_name=exp_name)
+    eval_hparams.load_hyperparameters()
+    id_labels = get_id_labels(eval_hparams.exp_hparams)
+
+    # Get OOD threshold, set by validation set
+    score_threshold = get_hocuspocus_validation_thresholds(eval_hparams, ood_col=ood_col)
+    filter_str = f"`{ood_col}` <= {score_threshold}"
+
+    # Get label distribution in inliers
+    id_dset = eval_hparams.exp_hparams["dset"]
+    id_metrics = compute_view_metrics(eval_hparams, dset=id_dset, split=split, filter_str=filter_str)
+
+    # Normalize label distributions
+    prop_to_perc = lambda x: round(x * 100, 2)
+    filtered_perc = id_metrics["label_counts_filtered"] / id_metrics["label_counts_filtered"].sum()
+    filtered_perc.name = "% Inliers"
+    filtered_perc = prop_to_perc(filtered_perc)
+    all_perc = id_metrics["label_counts"] / id_metrics["label_counts"].sum()
+    all_perc.name = "% All"
+    all_perc = prop_to_perc(all_perc)
+
+    # Concatenate
+    df_table = pd.concat([all_perc, filtered_perc], axis=1)
+    df_table = df_table.loc[id_labels]
+
+    return df_table
+
+
+################################################################################
+#                          Figure 1 Helper Functions                           #
+################################################################################
+def create_figure_1_knee_plot(exp_name=None, split="test", ood_col="ood-mls", ax=None):
+    """
+    Create a box plot of OOD scores for Adult Knee model with held-out label.
+
+    Parameters
+    ----------
+    exp_name : str, optional
+        Experiment name
+    split : str, optional
+        Data split to use, by default "test"
+    ood_col : str, optional
+        Name of OOD score column to use, by default "ood-mls"
+    ax : matplotlib.axes.Axes, optional
+        Axes to plot on, by default None
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        Axes containing the box plot
+    """
+    exp_name = exp_name or "exp_adult_knee-aug-exclude_label"
+    eval_hparams = EvalHparams(exp_name=exp_name)
+    eval_hparams.load_hyperparameters()
+    exp_hparams = eval_hparams.exp_hparams
+    id_dset = exp_hparams["dset"]
+    ood_label = exp_hparams["exclude_labels"][0]
+
+    # Get ID labels and mapping from encoded prediction to label
+    id_dset = exp_hparams["dset"]
+    id_labels = get_id_labels(exp_hparams)
+    idx_to_label = {idx: label for idx, label in enumerate(id_labels)}
+
+    # Get optimal threshold using ID and HP-A validation sets
+    score_threshold = get_hocuspocus_validation_thresholds(eval_hparams, split="val", ood_col=ood_col)
+    filter_str = f"`{ood_col}` <= {score_threshold}"
+
+    # Load inference for ID test dataset
+    df_preds = eval_hparams.get_predictions(dset=id_dset, split=split)
+
+    # Split into ID and OOD (unseen class)
+    col = "Dist"
+    df_preds[col] = "(A1) Inlier"
+    ood_mask = df_preds["view"].str.contains(ood_label)
+    df_preds.loc[ood_mask, col] = "(A1) Unseen Class"
+    metrics = compute_view_metrics(eval_hparams, dset=id_dset, split=split, filter_str=filter_str)
+    print("Adult Knee Test Accuracy:")
+    print(json.dumps({k:v for k,v in metrics.items() if k.startswith("acc")}, indent=4))
+
+    # Create violin plot
+    order = ["(A1) Inlier", "(A1) Unseen Class"]
+    viz_utils.numplot(
+        df_preds,
+        plot_type="violin", split=True, inner="quart",
+        hue=True, hue_order=[True, False], legend=False,      # HACK: To fix mirroring
+        order=order,
+        x=ood_col,
+        y=col,
+        tick_params={"labelbottom": False},
+        xlabel="",
+        ylabel="",
+        palette=["#C78E72"],
+        ax=ax,
+    )
+    ax = plt.gca() if ax is None else ax
+    inlier_indices = [idx for idx, label in enumerate(order) if "Unseen Class" not in label]
+    color_violin_error_by_threshold(ax, score_threshold, inlier_indices=inlier_indices)
+    return ax
+
+
+# TODO: Consider averaging OOD score by patient image first
+def create_figure_1_maternal_fetal_plot(exp_name=None, split="test", ood_col="ood-mls", ax=None):
+    """
+    Create a box plot of OOD scores for Fetal datasets.
+
+    Parameters
+    ----------
+    exp_name : str, optional
+        Experiment name, by default
+    split : str, optional
+        Data split to use, by default "test"
+    ood_col : str, optional
+        Name of OOD score column to use, by default "ood-mls"
+    ax : matplotlib.axes.Axes, optional
+        Axes to plot on, by default None
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        Axes containing the box plot
+    """
+    exp_name = exp_name or "exp_fetal-baseline-aug-exclude_label"
+    eval_hparams = EvalHparams(exp_name=exp_name)
+    eval_hparams.load_hyperparameters()
+    exp_hparams = eval_hparams.exp_hparams
+
+    # Get ID labels and mapping from encoded prediction to label
+    id_dset = exp_hparams["dset"]
+    id_labels = get_id_labels(exp_hparams)
+    idx_to_label = {idx: label for idx, label in enumerate(id_labels)}
+
+    # Get optimal threshold using ID and HP-A validation sets
+    score_threshold = get_hocuspocus_validation_thresholds(eval_hparams, split="val", ood_col=ood_col)
+    filter_str = f"`{ood_col}` <= {score_threshold}"
+
+    # Load inference for ID test dataset
+    df_preds_in = eval_hparams.get_predictions(dset=id_dset, split=split)
+
+    # Split into ID and OOD (unseen class)
+    col = "Dist"
+    df_preds_in[col] = "(B1) Inlier"
+    ood_mask = ~df_preds_in["view"].isin(id_labels)
+    df_preds_in.loc[ood_mask, col] = "(B1) Unseen Class"
+    metrics = compute_view_metrics(eval_hparams, dset=id_dset, split=split, filter_str=filter_str)
+    print("Fetal Spain Test Accuracy:")
+    print(json.dumps({k:v for k,v in metrics.items() if k.startswith("acc")}, indent=4))
+
+    # Add OOD data from different sources
+    # 1. Fetal Africa dataset
+    ood_dset = "fetal_africa"
+    df_preds_africa = eval_hparams.get_predictions(dset=ood_dset, split=split)
+    df_preds_africa[col] = "(B2) Low-Resource"
+    ood_mask = ~df_preds_africa["view"].isin(id_labels)
+    df_preds_africa.loc[ood_mask, col] = "(B2) Low-Resource + Unseen Class"
+    metrics = compute_view_metrics(eval_hparams, dset=ood_dset, split=split, filter_str=filter_str)
+    print("Fetal Africa Test Accuracy:")
+    print(json.dumps({k:v for k,v in metrics.items() if k.startswith("acc")}, indent=4))
+
+    # 2. Fetal Sinai dataset
+    ood_dset = "fetal_sinai"
+    df_preds_sinai = eval_hparams.get_predictions(dset=ood_dset, split=split)
+    id_label_mask = df_preds_sinai["view"].isin(id_labels)
+    df_preds_sinai.loc[id_label_mask, col] = "(B3) Age"
+    df_preds_sinai.loc[~id_label_mask, col] = "(B3) Age + Unseen Class"
+    metrics = compute_view_metrics(eval_hparams, dset=ood_dset, split=split, filter_str=filter_str)
+    print("Fetal Sinai Test Accuracy:")
+    print(json.dumps({k:v for k,v in metrics.items() if k.startswith("acc")}, indent=4))
+
+    # Concatenate
+    df_preds = pd.concat([df_preds_in, df_preds_africa, df_preds_sinai], ignore_index=True)
+
+    # Create violin plot
+    order = ["(B1) Inlier", "(B2) Low-Resource", "(B3) Age", "(B1) Unseen Class", "(B2) Low-Resource + Unseen Class", "(B3) Age + Unseen Class"]
+    viz_utils.numplot(
+        df_preds,
+        plot_type="violin", split=True, inner="quart",
+        hue=True, hue_order=[True, False], legend=False,      # HACK: To fix mirroring
+        order=order,
+        x=ood_col,
+        y=col,
+        tick_params={"labelbottom": False},
+        xlabel="",
+        ylabel="",
+        palette=["#C78E72"],
+        ax=ax,
+    )
+    ax = plt.gca() if ax is None else ax
+    inlier_indices = [idx for idx, label in enumerate(order) if "Unseen Class" not in label]
+    color_violin_error_by_threshold(ax, score_threshold, inlier_indices=inlier_indices)
+    return ax
+
+
+# TODO: Consider averaging OOD score by video first
+def create_figure_1_peds_renal_plot(exp_name=None, split="test", ood_col="ood-mls", ax=None):
+    """
+    Create a box plot of OOD scores for Pediatric Renal datasets.
+
+    Parameters
+    ----------
+    exp_name : str, optional
+        Experiment name
+    split : str, optional
+        Data split to use, by default "test"
+    ood_col : str, optional
+        Name of OOD score column to use, by default "ood-mls"
+    ax : matplotlib.axes.Axes, optional
+        Axes to plot on, by default None
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        Axes containing the box plot
+    """
+    exp_name = exp_name or "exp_peds_renal_sickkids-baseline-aug"
+    eval_hparams = EvalHparams(exp_name=exp_name)
+    eval_hparams.load_hyperparameters()
+    exp_hparams = eval_hparams.exp_hparams
+
+    # Get ID labels and mapping from encoded prediction to label
+    id_dset = exp_hparams["dset"]
+    id_labels = get_id_labels(exp_hparams)
+    idx_to_label = {idx: label for idx, label in enumerate(id_labels)}
+
+    # Get optimal threshold using ID and HP-A validation sets
+    score_threshold = get_hocuspocus_validation_thresholds(eval_hparams, split="val", ood_col=ood_col)
+    filter_str = f"`{ood_col}` <= {score_threshold}"
+
+    # Load inference for ID test dataset
+    df_preds_in = eval_hparams.get_predictions(dset=id_dset, split=split)
+    
+    # Split into ID and OOD (unseen class)
+    col = "Dist"
+    df_preds_in[col] = "(C1) Inlier"
+    ood_mask = ~df_preds_in["view"].isin(id_labels)
+    df_preds_in.loc[ood_mask, col] = "(C1) Unseen Class"
+    metrics = compute_view_metrics(eval_hparams, dset=id_dset, split=split, filter_str=filter_str)
+    print("Peds SickKids Test Accuracy:")
+    print(json.dumps({k:v for k,v in metrics.items() if k.startswith("acc")}, indent=4))
+
+    # Add OOD data from Stanford
+    ood_dset = "peds_renal_stanford"
+    df_preds_stanford = eval_hparams.get_predictions(dset=ood_dset, split=split)
+    metrics = compute_view_metrics(eval_hparams, dset=ood_dset, split=split, filter_str=filter_str)
+    print("Peds Stanford Test Accuracy:")
+    print(json.dumps({k:v for k,v in metrics.items() if k.startswith("acc")}, indent=4))
+
+    # Split into seen and unseen classes
+    ood_mask = ~df_preds_stanford["view"].isin(id_labels)
+    df_preds_stanford.loc[~ood_mask, col] = "(C2) Age"
+    df_preds_stanford.loc[ood_mask, col] = "(C2) Age + Unseen Class"
+
+    #  Concatenate
+    df_preds = pd.concat([df_preds_in, df_preds_stanford], ignore_index=True)
+
+    # Create violin plot
+    order = ["(C1) Inlier", "(C2) Age", "(C1) Unseen Class", "(C2) Age + Unseen Class"]
+    viz_utils.numplot(
+        df_preds,
+        plot_type="violin", split=True, inner="quart",
+        hue=True, hue_order=[True, False], legend=False,      # HACK: To fix mirroring
+        order=order,
+        x=ood_col,
+        y=col,
+        tick_params={"labelbottom": False},
+        xlabel="",
+        ylabel="",
+        palette=["#C78E72"],
+        ax=ax,
+    )
+    ax = plt.gca() if ax is None else ax
+    inlier_indices = [idx for idx, label in enumerate(order) if "Unseen Class" not in label]
+    color_violin_error_by_threshold(ax, score_threshold, inlier_indices=inlier_indices)
+    return ax
+
+
+################################################################################
+#                               Compute Metrics                                #
+################################################################################
+def compute_view_metrics(eval_hparams, dset=None, split="test", filter_str=None):
+    eval_hparams.load_hyperparameters()
+    exp_hparams = eval_hparams.exp_hparams
+    dset = dset or exp_hparams["dset"]
+
+    # Get ID labels and mapping from encoded prediction to label
+    id_labels = get_id_labels(exp_hparams)
+    idx_to_label = {idx: label for idx, label in enumerate(id_labels)}
+    label_to_idx = {label: idx for idx, label in idx_to_label.items()}
+
+    # Load inference
+    df_preds = eval_hparams.get_predictions(dset=dset, split=split)
+
+    # Get labels
+    df_preds["label"] = df_preds["view"].map(label_to_idx.get)
+
+    # Filter for samples with in-distribution labels
+    df_preds = df_preds[df_preds["view"].isin(id_labels)].copy()
+
+    # Map predictions to view labels
+    df_preds["pred_view"] = df_preds["pred"].map(lambda x: idx_to_label[int(x)])
+    df_preds["is_correct"] = df_preds["view"] == df_preds["pred_view"]
+
+    # Prepare return
+    prop_to_perc = lambda x: round(x * 100, 2)
+    ret = {
+        "acc": prop_to_perc(df_preds["is_correct"].mean()),
+        "label_counts": df_preds["view"].value_counts()
+    }
+
+    # Apply filters using query string
+    if filter_str:
+        df_preds_filtered = df_preds.query(filter_str)
+        ret["acc-filtered"] = prop_to_perc(df_preds_filtered["is_correct"].mean())
+        df_preds_filtered_opp = df_preds.query(f"~({filter_str})")
+        ret["acc-filtered_opposite"] = prop_to_perc(df_preds_filtered_opp["is_correct"].mean())
+        ret["label_counts_filtered"] = df_preds_filtered["view"].value_counts()
+
+    return ret
+
+
+################################################################################
+#                            Plot Helper Functions                             #
+################################################################################
+def color_violin_error_by_threshold(ax, score_threshold, inlier_indices=None):
+    """
+    Color violin plots by error type.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes containing violin plot
+    score_threshold : float
+        Threshold value to split errors
+    inlier_indices : list of int
+        List of violin indices that are inliers (so green should be on the left)
+    """
+    # Color by error (green=correct, false=misclassified)
+    for idx, violin in enumerate(ax.collections):
+        vertices = violin.get_paths()[0].vertices
+        colors = ["#FF7F4C", "#A9D9B2"]
+        # If violin is for inlier, color green on the left
+        if inlier_indices and idx in inlier_indices:
+            colors = colors[::-1]
+
+        # Fill left side
+        left_side = vertices[vertices[:, 0] <= score_threshold]
+        ax.fill(left_side[:, 0], left_side[:, 1], color=colors[0], alpha=0.8)
+
+        # Fill right side
+        right_side = vertices[vertices[:, 0] > score_threshold]
+        ax.fill(right_side[:, 0], right_side[:, 1], color=colors[1], alpha=0.8)
+
+    # Add threshold line
+    ax.axvline(score_threshold, color="black", linestyle="--", linewidth=2)
+
+
+################################################################################
+#                           Metric Helper Functions                            #
+################################################################################
 def compute_grouped_ood_metrics(
         df_preds_in, df_preds_out,
         groupby="view",
@@ -858,13 +1613,7 @@ def compute_grouped_ood_metrics(
                 ood_col=ood_col,
                 agg_col=agg_col,
             )
-            # Store formatted string for avg (min, max) metrics
             curr_metrics.update(ret[1])
-
-            # Also store just the average
-            metrics_avg_agg = {k+"_avg": v for k,v in ret[0]["avg"].items()}
-            curr_metrics.update(metrics_avg_agg)
-
         accum_metrics.append(curr_metrics)
     df_accum = pd.DataFrame(accum_metrics).set_index(groupby)
     return df_accum
@@ -915,14 +1664,14 @@ def compute_agg_ood_metrics_table(
 
     # Format
     metrics = metrics_avg.keys()
-    metric_to_str = {}
+    presented_metrics = {}
     for m in metrics_avg.keys():
-        if m == "auroc":
-            metric_to_str[m] = "{:.1f} ({:.1f}, {:.1f})".format(metrics_avg[m], metrics_min[m], metrics_max[m])
-        elif m == "fpr95tpr":
-            metric_to_str[m] = "{:.1f} ({:.1f})".format(metrics_avg[m], metrics_min[m])
+        if m in ["auroc", "fpr95tpr"]:
+            presented_metrics[f"{m}_min"] = metrics_min[m]
+            presented_metrics[f"{m}_max"] = metrics_max[m]
+            presented_metrics[f"{m}_avg"] = metrics_avg[m]
         else:
-            metric_to_str[m] = "{:.1f}".format(metrics_avg[m])
+            presented_metrics[f"{m}_avg"] = metrics_avg[m]
 
     # Prepare return
     agg_to_scores = {
@@ -931,7 +1680,7 @@ def compute_agg_ood_metrics_table(
         "max": metrics_max,
     }
 
-    return agg_to_scores, metric_to_str
+    return agg_to_scores, presented_metrics
 
 
 def compute_all_ood_metrics(
@@ -1007,6 +1756,35 @@ def compute_fnr100tnr(scores_in, scores_out):
 ################################################################################
 #                               Helper Functions                               #
 ################################################################################
+def get_id_labels(exp_hparams):
+    """
+    Retrieve ID labels for the given experiment hyperparameters
+
+    Parameters
+    ----------
+    exp_hparams : dict
+        Experiment hyperparameters
+
+    Returns
+    -------
+    list of str
+        List of ID labels
+    """
+    dset = exp_hparams["dset"]
+    label_col = exp_hparams["label_col"]
+
+    # Get OOD labels
+    ood_labels = exp_hparams.get("exclude_labels")
+    # CASE 1: Renal dataset (Bladder is OOD)
+    if not ood_labels and "renal" in dset:
+        ood_labels = ["Bladder"]
+
+    # Get ID labels
+    id_labels = constants.DSET_TO_COL_TO_CLASSES[dset][label_col]
+    id_labels = [l for l in id_labels if not ood_labels or l not in ood_labels]
+    return id_labels
+
+
 def convert_to_dict_dataset(dataset, keys=None):
     """
     Convert torch Dataset to oodeel.DictDataset
@@ -1412,6 +2190,11 @@ def infer_dset(eval_hparams: EvalHparams):
     ############################################################################
     #                              Load Data                                   #
     ############################################################################
+    # Don't discard null, if the evaluation dataset is the same as training
+    # NOTE: This will prevent discarding
+    if eval_hparams["dset"] == exp_hparams["dset"] and eval_hparams["split"] != "train":
+        exp_hparams["keep_null"] = True
+
     # Load metadata
     # 1. Get training metadata
     # NOTE: Need to perform split in data module
@@ -1466,7 +2249,8 @@ def infer_dset(eval_hparams: EvalHparams):
             f"[Infer] Dset `{eval_hparams['dset']}` has invalid labels in "
             f"`{label_col}`! Inserting placeholder..."
         )
-        df_split[label_col] = -1.
+        label_map = dict(zip(unique_labels, unique_enc_labels))
+        df_split[label_col] = df_split[label_col].map(lambda x: label_map.get(x, -1))
 
     # Define dataset to load data
     train_dataset = dataset.ViewDatasetDataframe(df_train, exp_hparams)
@@ -1492,4 +2276,7 @@ if __name__ == "__main__":
     Fire({
         "main": EvalHparams,
         "create_table_1": create_table_1,
+        "create_table_3": create_table_3,
+        "create_table_4": create_table_4,
+        "create_figure_1": create_figure_1,
     })

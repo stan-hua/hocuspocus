@@ -334,7 +334,7 @@ def process_fetal_africa_dataset(data_dir=None, seed=SEED, overwrite=False):
     df_metadata_raw["patient_id"] = df_metadata_raw["patient_id"].astype(str) + "_" + df_metadata_raw["country"].astype(str)
 
     # Get metadata to save
-    extra_metadata_cols = df_metadata_raw[["patient_id", "view"]].to_dict(orient="list")
+    extra_metadata_cols = df_metadata_raw[["patient_id", "view", "country"]].to_dict(orient="list")
 
     # Create ID prefixes
     prefixes = df_metadata_raw.apply(
@@ -355,7 +355,7 @@ def process_fetal_africa_dataset(data_dir=None, seed=SEED, overwrite=False):
     df_metadata["label"] = df_metadata["view"].map(lambda x: x if x != "fetal_other" else None)
 
     # All images are used for testing
-    df_metadata["split"] = False
+    df_metadata["split"] = "test"
     df_metadata.to_csv(os.path.join(metadata_subdir, f"{dataset_key}-metadata.csv"), index=False)
 
     # Remove images not in final metadata table
@@ -476,7 +476,7 @@ def process_fetal_sinai_dataset(data_dir=None, seed=SEED, overwrite=False):
     df_metadata["label"] = df_metadata["view"].map(lambda x: x if x != "fetal_other" else None)
 
     # All images are used for testing
-    df_metadata["split"] = False
+    df_metadata["split"] = "test"
     df_metadata.to_csv(os.path.join(metadata_subdir, f"{dataset_key}-metadata.csv"), index=False)
 
     # Remove images not in final metadata table
