@@ -28,6 +28,7 @@ from oodeel.methods import *
 from oodeel.datasets import OODDataset
 from oodeel.datasets.torch_data_handler import DictDataset
 from oodeel.eval.metrics import bench_metrics
+from PIL import Image, ImageDraw, ImageFont
 from sklearn import metrics as skmetrics
 from torchvision.io import read_image
 from tqdm import tqdm
@@ -603,16 +604,31 @@ def create_table_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
 
 
 def create_table_3(save_dir=constants.DIR_FINDINGS, **kwargs):
+    """
+    Stratify OOD detection by condition severity.
+
+    Parameters
+    ----------
+    save_dir : str, optional
+        Directory to save table to, by default constants.DIR_FINDINGS
+    **kwargs : Any
+        Additional keyword arguments to pass to the child functions
+
+    Returns
+    -------
+    pd.DataFrame
+        Dataframe containing the stratified metrics for each dataset / condition
+    """
     accum_tables = []
     # 1. Knee Dataset
     df_knee = create_table_3_knee(**kwargs)
     df_knee["dset"] = "K-JoCo"
     accum_tables.append(df_knee)
 
-    # 2. Maternal-Fetal Dataset
-    df_fetal = create_table_3_maternal_fetal(**kwargs)
-    df_fetal["dset"] = "MF-Spain"
-    accum_tables.append(df_fetal)
+    # # 2. Maternal-Fetal Dataset
+    # df_fetal = create_table_3_maternal_fetal(**kwargs)
+    # df_fetal["dset"] = "MF-Spain"
+    # accum_tables.append(df_fetal)
 
     # 3. Pediatric Renal Dataset (SickKids)
     df_renal_sickkids = create_table_3_peds_renal(dset=None, **kwargs)
@@ -625,15 +641,31 @@ def create_table_3(save_dir=constants.DIR_FINDINGS, **kwargs):
     accum_tables.append(df_renal_stanford)
 
     # Save to directory, if specified
+    df_accum = pd.concat(accum_tables)
     if save_dir:
         save_path = os.path.join(save_dir, "table_2.csv")
         os.makedirs(os.path.dirname(save_path), exist_ok=True)
-        pd.concat(accum_tables).to_csv(save_path)
+        df_accum.to_csv(save_path)
 
-    return
+    return df_accum
 
 
 def create_table_4(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
+    """
+    Check impact of OOD detection on inlier distribution.
+
+    Parameters
+    ----------
+    save_dir : str, optional
+        Directory to save table to, by default constants.DIR_FINDINGS
+    **kwargs : Any
+        Additional keyword arguments to pass to the child functions
+
+    Returns
+    -------
+    pd.DataFrame
+        Dataframe containing the stratified metrics for each dataset / condition
+    """
     # Default arguments
     exp_names = exp_names or [
         "exp_adult_knee-baseline-aug",
@@ -641,34 +673,53 @@ def create_table_4(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
         "exp_peds_renal_sickkids-baseline-aug",
     ]
 
-    # For each experiment, compute stratified metrics over HP-Atlas, HP-Quality and HP-Noise
-    exp_name_to_metrics = {}
+    # Get label imbalance for each dataset
+    accum_tables = []
     for exp_name in exp_names:
         df_metrics = create_table_4_generic(exp_name, **kwargs)
-        exp_name_to_metrics[exp_name] = df_metrics
+        accum_tables.append(df_metrics)
         # Save to directory, if specified
         if save_dir:
             save_path = os.path.join(save_dir, exp_name, "table_3.csv")
             os.makedirs(os.path.dirname(save_path), exist_ok=True)
             df_metrics.to_csv(save_path)
 
-    return exp_name_to_metrics
+    df_accum = pd.concat(accum_tables)
+    return df_accum
 
 
-def create_figure_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
+def create_figure_2(save_dir=constants.DIR_FINDINGS, **kwargs):
     # Prepare figure
     viz_utils.set_theme(tick_scale=2.3, figsize=(35, 10), style="white")
     fig, axs = plt.subplots(1, 3)
 
     # Create 3 subplots
-    create_figure_1_knee_plot(ax=axs[0])
-    create_figure_1_maternal_fetal_plot(ax=axs[1])
-    create_figure_1_peds_renal_plot(ax=axs[2])
+    create_figure_2_knee_plot(ax=axs[0])
+    create_figure_2_maternal_fetal_plot(ax=axs[1])
+    create_figure_2_peds_renal_plot(ax=axs[2])
 
     # Save figure
     plt.subplots_adjust(wspace=0.8)
     os.makedirs(save_dir, exist_ok=True)
-    fig.savefig(os.path.join(save_dir, "fig1.svg"), bbox_inches="tight")
+    fig.savefig(os.path.join(save_dir, "fig2.svg"), bbox_inches="tight")
+    plt.close()
+
+
+def create_figure_3(save_dir=constants.DIR_FINDINGS, **kwargs):
+    # Prepare figure
+    viz_utils.set_theme(tick_scale=2.3, figsize=(35, 10), style="whitegrid")
+    fig, axs = plt.subplots(1, 3)
+
+    # Axis 1. OOD detection <- off-target diseases
+    create_figure_3_diseases(ax=axs[0])
+
+    # Axis 2. OOD detection -> class imbalance in inliers
+    create_figure_3_label_imbalance(ax1=axs[1], ax2=axs[2], legend=True)
+
+    # Save figure
+    plt.subplots_adjust(wspace=0.4)
+    os.makedirs(save_dir, exist_ok=True)
+    fig.savefig(os.path.join(save_dir, "fig3.svg"), bbox_inches="tight")
     plt.close()
 
 
@@ -939,7 +990,7 @@ def stratify_hp_noise_metrics(eval_hparams, split="test", ood_col="ood-mls"):
 
 
 ################################################################################
-#                           Table 2 Helper Functions                           #
+#                           Table 3 Helper Functions                           #
 ################################################################################
 def create_table_3_knee(exp_name=None, split="test", ood_col="ood-mls"):
     """
@@ -1199,7 +1250,7 @@ def create_table_3_peds_renal(exp_name=None, dset=None, split="test", ood_col="o
 
 
 ################################################################################
-#                           Table 3 Helper Functions                           #
+#                           Table 4 Helper Functions                           #
 ################################################################################
 def create_table_4_generic(exp_name, split="test", ood_col="ood-mls"):
     # Load experiment
@@ -1227,14 +1278,15 @@ def create_table_4_generic(exp_name, split="test", ood_col="ood-mls"):
     # Concatenate
     df_table = pd.concat([all_perc, filtered_perc], axis=1)
     df_table = df_table.loc[id_labels]
+    df_table["Dataset"] = id_dset
 
     return df_table
 
 
 ################################################################################
-#                          Figure 1 Helper Functions                           #
+#                          Figure 2 Helper Functions                           #
 ################################################################################
-def create_figure_1_knee_plot(exp_name=None, split="test", ood_col="ood-mls", ax=None):
+def create_figure_2_knee_plot(exp_name=None, split="test", ood_col="ood-mls", ax=None):
     """
     Create a box plot of OOD scores for Adult Knee model with held-out label.
 
@@ -1304,7 +1356,7 @@ def create_figure_1_knee_plot(exp_name=None, split="test", ood_col="ood-mls", ax
 
 
 # TODO: Consider averaging OOD score by patient image first
-def create_figure_1_maternal_fetal_plot(exp_name=None, split="test", ood_col="ood-mls", ax=None):
+def create_figure_2_maternal_fetal_plot(exp_name=None, split="test", ood_col="ood-mls", ax=None):
     """
     Create a box plot of OOD scores for Fetal datasets.
 
@@ -1396,7 +1448,7 @@ def create_figure_1_maternal_fetal_plot(exp_name=None, split="test", ood_col="oo
 
 
 # TODO: Consider averaging OOD score by video first
-def create_figure_1_peds_renal_plot(exp_name=None, split="test", ood_col="ood-mls", ax=None):
+def create_figure_2_peds_renal_plot(exp_name=None, split="test", ood_col="ood-mls", ax=None):
     """
     Create a box plot of OOD scores for Pediatric Renal datasets.
 
@@ -1476,6 +1528,275 @@ def create_figure_1_peds_renal_plot(exp_name=None, split="test", ood_col="ood-ml
     inlier_indices = [idx for idx, label in enumerate(order) if "Unseen Class" not in label]
     color_violin_error_by_threshold(ax, score_threshold, inlier_indices=inlier_indices)
     return ax
+
+
+################################################################################
+#                          Figure 3 Helper Functions                           #
+################################################################################
+def create_figure_3_diseases(ax=None, legend=False):
+    # Set color palette
+    palette = [
+        "#6E82B5",  # Dusty Blue
+        "#C78E72",  # Muted Clay
+        "#F6D07F",  # Warm Yellow
+    ]
+
+    # Get data for figure 3
+    # NOTE: Assumes it's sorted by disease severity
+    df_diseases = create_table_3(save_dir=None)
+    df_diseases = df_diseases.reset_index()
+
+    # Create a bar plot for % Out (id_fpr)
+    ax = sns.barplot(
+        data=df_diseases,
+        x=df_diseases.index,
+        y="id_fpr",
+        hue="dset",
+        palette=palette,
+        ax=ax
+    )
+
+    # Create a line plot for Δ Accuracy (id_ood-acc_diff)
+    ax2 = ax.twinx()
+    for dset in df_diseases["dset"].unique():
+        df_curr = df_diseases[df_diseases["dset"] == dset]
+        sns.lineplot(
+            data=df_curr,
+            x=df_curr.index,
+            y="id_ood-acc_diff",
+            color="black",
+            marker="o",
+            linewidth=7,
+            markersize=20,
+            ax=ax2,
+        )
+
+    # Customize the plot
+    ax.set_ylabel("% Outliers")
+    ax2.set_ylabel("Δ Accuracy (Inliers vs. Outliers)")
+    ax.set_xlabel("Disease Severity")
+    ax.set_xticks([])
+    ax.set_xticks(range(len(df_diseases)))
+
+    # Set y-axis limits
+    ax.set_ylim(0, 100)
+    ax2.set_ylim(0, 100)
+
+    # Remove tick labels for x-axis and ticker for y-axis
+    ax.tick_params(axis="x", labelbottom=False)
+    ax2.tick_params(axis="y", right=False)
+
+    # Combine legends
+    if legend:
+        lines, labels = ax.get_legend_handles_labels()
+        lines2, labels2 = ax2.get_legend_handles_labels()
+        ax.legend(lines + lines2, labels + labels2, loc="upper left", bbox_to_anchor=(1.1, 1))
+    else:
+        ax.get_legend().remove()
+
+    return plt.gca()
+
+
+def create_figure_3_label_imbalance(ax1=None, ax2=None, legend=False):
+    palette = [
+        "#7D85A7",  # Slate Blue
+        "#F4A2A2",  # Light Coral Red
+    ]
+
+    # Get imbalanced data
+    df_label_imb = create_table_4(save_dir=None).reset_index()
+    df_label_imb = df_label_imb.rename(columns={
+        "% All": "All",
+        "% Inliers": "Inlier",
+    })
+
+    # Split into two cases: imbalanced vs. balanced
+    balanced_mask = df_label_imb["Dataset"] == "adult_knee"
+    df_balanced = df_label_imb[balanced_mask]
+    df_imbalanced = df_label_imb[~balanced_mask]
+
+    # For imbalanced, sample largest and smallest classes
+    df_imbalanced = df_imbalanced.groupby("Dataset").apply(
+        lambda df: pd.concat([
+            df[df["All"] == df["All"].min()],
+            df[df["All"] == df["All"].max()],
+        ]),
+        include_groups=True
+    ).reset_index(drop=True)
+
+    # For balanced, simply sort by All and Inliers
+    df_balanced = df_balanced.sort_values(by=["All", "Inlier"])
+
+    # 1. Imbalanced Datasets
+    df_label_imb_melted = df_imbalanced.melt(
+        id_vars=["view", "Dataset"],
+        value_vars=["All", "Inlier"], 
+        var_name="Category",
+        value_name="Percentage",
+    )
+    ax1 = viz_utils.catplot(
+        df_label_imb_melted,
+        plot_type="bar",
+        x="view", y="Percentage",
+        hue="Category",
+        xlabel="",
+        ylabel="Percentage",
+        y_lim=(0, 100),
+        tick_params={"labelbottom": False},
+        legend=legend,
+        palette=palette,
+        ax=ax1,
+    )
+
+    # 2. Balanced Datasets
+    df_balanced = df_balanced.melt(
+        id_vars=["view", "Dataset"],
+        value_vars=["All", "Inlier"], 
+        var_name="Category",
+        value_name="Percentage",
+    )
+    ax2 = viz_utils.catplot(
+        df_balanced,
+        plot_type="bar",
+        x="view", y="Percentage",
+        hue="Category",
+        xlabel="",
+        ylabel="Percentage",
+        y_lim=(0, 50),
+        tick_params={"labelbottom": False},
+        legend=legend,
+        palette=palette,
+        ax=ax2,
+    )
+
+    return ax1, ax2
+
+
+################################################################################
+#                             Supplementary Figure                             #
+################################################################################
+def create_supplemental_video(exp_name=None, save_dir=constants.DIR_FINDINGS, ood_col="ood-mls", **kwargs):
+    # Load experiment
+    exp_name = exp_name or "exp_peds_renal_sickkids-baseline-aug"
+    eval_hparams = EvalHparams(exp_name=exp_name)
+    eval_hparams.load_hyperparameters()
+    exp_hparams = eval_hparams.exp_hparams
+
+    # Get optimal threshold using ID and HP-A validation sets
+    score_threshold = get_hocuspocus_validation_thresholds(eval_hparams, split="val", ood_col=ood_col)
+
+    # Load inference for HP-A test dataset
+    df_preds = eval_hparams.get_predictions(dset="hocuspocus_atlas_without_bg", split="test")
+
+    # Identify video with the most amount of flipping
+    df_preds["is_ood"] = df_preds[ood_col] > score_threshold
+    num_flips = df_preds.groupby("video_id")["is_ood"].apply(count_flips)
+    video_id = num_flips.index[num_flips.argmax()]
+    df_video = df_preds[df_preds["video_id"] == video_id]
+
+    # Create GIF
+    create_ood_gif(
+        img_paths=df_video["path"].tolist(),
+        ood_scores=df_video[ood_col].tolist(),
+        threshold=score_threshold,
+        font_size=40,
+        save_path=os.path.join(save_dir, f"supplemental_video.gif"),
+        **kwargs,
+    )
+
+
+def create_ood_gif(
+        img_paths, ood_scores, threshold,
+        save_path="ood_animation.gif", 
+        font_size=40,
+        frame_duration=100,
+        text_offset=30,
+        target_size=(512, 512),
+        border_width=5,
+    ):
+    """
+    Create a GIF showing OOD/ID classification for each frame.
+
+    Parameters
+    ----------
+    img_paths : list
+        List of paths to input images
+    ood_scores : list
+        List of OOD scores corresponding to images
+    threshold : float
+        OOD threshold (scores > threshold = OOD)
+    save_path : str, optional
+        Output GIF filename, by default "ood_animation.gif"
+    font_size : int, optional
+        Font size for annotations, by default 40
+    frame_duration : int, optional
+        Duration per frame in milliseconds, by default 500
+    text_offset : int, optional
+        Vertical offset from bottom of image, by default 30
+    target_size : tuple, optional
+        Target size for resizing images, by default (512, 512)
+    border_width : int, optional
+        Width of border around image, by default 5
+    """
+    # Validate inputs
+    if len(img_paths) != len(ood_scores):
+        raise ValueError("img_paths and ood_scores must be same length")
+    # Load font (use default if not found)
+    try:
+        font = ImageFont.truetype("arial.ttf", font_size)
+    except:
+        font = ImageFont.load_default(size=font_size)
+    frames = []
+    # Create annotated frames
+    for img_path, score in zip(img_paths, ood_scores):
+        # Open image
+        with Image.open(img_path) as img:
+            # Convert to RGB if needed
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            # Pad image to 1:1 aspect ratio
+            max_dim = max(img.size)
+            pad_width = (max_dim - img.width) // 2
+            pad_height = (max_dim - img.height) // 2
+            padded_img = Image.new("RGB", (max_dim, max_dim), (0, 0, 0))  # Black padding
+            padded_img.paste(img, (pad_width, pad_height))
+            # Resize to target size
+            resized_img = padded_img.resize(target_size, Image.Resampling.LANCZOS)
+            # Determine classification and color
+            classification = "OOD" if score > threshold else "ID"
+            color = "red" if classification == "OOD" else "green"
+            # Create a new image with border
+            bordered_img = Image.new("RGB", (target_size[0] + 2 * border_width, target_size[1] + 2 * border_width), color)
+            bordered_img.paste(resized_img, (border_width, border_width))
+            # Create draw object
+            draw = ImageDraw.Draw(bordered_img)
+            # Create annotation text
+            text = f"Score: {score:.2f} | {classification}"
+            # Calculate text position (centered at bottom)
+            text_bbox = draw.textbbox((0, 0), text, font=font)
+            text_width = text_bbox[2] - text_bbox[0]
+            text_height = text_bbox[3] - text_bbox[1]
+            x = (bordered_img.width - text_width) // 2
+            y = bordered_img.height - text_height - text_offset
+            # Add text with outline for better visibility
+            draw.text(
+                (x, y), 
+                text, 
+                font=font, 
+                fill=color,
+                stroke_width=2,
+                stroke_fill="black"
+            )
+            frames.append(bordered_img.copy())
+    # Save as GIF
+    frames[0].save(
+        save_path,
+        save_all=True,
+        append_images=frames[1:],
+        duration=frame_duration,
+        loop=0  # Infinite loop
+    )
+    return save_path
 
 
 ################################################################################
@@ -2150,6 +2471,29 @@ def extract_predictions_from_logits(out, idx_to_label=None):
     return accum_ret
 
 
+def count_flips(arr):
+    """
+    Count number of element flips in a list
+
+    Parameters
+    ----------
+    arr : list
+        List of items
+
+    Returns
+    -------
+    int
+        Number of flips
+    """
+    last = None
+    num_flips = 0
+    for i in arr:
+        if i != last:
+            num_flips += 1
+        last = i
+    return num_flips
+
+
 ################################################################################
 #                                  Main Flows                                  #
 ################################################################################
@@ -2278,5 +2622,6 @@ if __name__ == "__main__":
         "create_table_1": create_table_1,
         "create_table_3": create_table_3,
         "create_table_4": create_table_4,
-        "create_figure_1": create_figure_1,
+        "create_figure_2": create_figure_2,
+        "create_figure_3": create_figure_3,
     })
