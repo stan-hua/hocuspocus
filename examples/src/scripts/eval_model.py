@@ -1701,6 +1701,7 @@ def create_supplemental_video(exp_name=None, save_dir=constants.DIR_FINDINGS, oo
         threshold=score_threshold,
         font_size=40,
         save_path=os.path.join(save_dir, f"supplemental_video.gif"),
+        frame_duration=200,
         **kwargs,
     )
 
@@ -1709,7 +1710,7 @@ def create_ood_gif(
         img_paths, ood_scores, threshold,
         save_path="ood_animation.gif", 
         font_size=40,
-        frame_duration=100,
+        frame_duration=200,
         text_offset=30,
         target_size=(512, 512),
         border_width=5,
