@@ -12,21 +12,26 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
+dependencies = [
+  "fire==0.6.0",
+  "joblib",
+  "numpy>=1.19.2",
+  "torch>=1.7.1",
+  "torchvision>=0.8.2",
+  "ultraml",
+  "tqdm",
+  "opencv_python_headless>=4.10.0.84"
+]
 
 [project.urls]
 Homepage = "https://github.com/stan-hua/hocuspocus"
 Issues = "https://github.com/stan-hua/hocuspocus/issues"
 
-[project.dependencies]
-fire = "0.6.0"
-joblib = "*"
-numpy = ">=1.19.2"
-torch = ">=1.7.1"
-torchvision = ">=0.8.2"
-ultraml = "*"
-tqdm = "*"
-opencv_python_headless = ">4.10.0.84"
-
 [build-system]
 requires = ["setuptools", "wheel"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["hocuspocus"]
+include = ["hocuspocus*"]
+exclude = ["examples", "slurm"]
