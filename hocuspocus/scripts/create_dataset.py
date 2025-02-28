@@ -65,7 +65,7 @@ def download_pocus_atlas(save_dir=None):
         Path to directory to save images
     """
     # Create save directory for POCUS atlas
-    save_dir = save_dir if save_dir else constants.DATASET_TO_DIR["raw"]["pocus_atlas"]
+    save_dir = save_dir if save_dir else constants.DATASET_TO_DIR["raw"]["hp_atlas"]
 
     # List of website paths to visit
     base_url = "https://www.thepocusatlas.com/"
@@ -217,7 +217,7 @@ def download_pocus_quality():
     Print out location to save manually downloaded US Enhance dataset
     """
     # Create save directory for US Enhance
-    save_dir = constants.DATASET_TO_DIR["clean"]["pocus_quality"]
+    save_dir = constants.DATASET_TO_DIR["clean"]["hp_quality"]
     img_dir = os.path.join(save_dir, "images")
     os.makedirs(img_dir, exist_ok=True)
 
@@ -258,7 +258,7 @@ def process_pocus_atlas_dataset(
 
     # Set default directories
     data_dir = data_dir if data_dir else constants.DATASET_TO_DIR["raw"][dataset_key]
-    save_key = "pocus_without_bg" if extract_background else "pocus_with_bg"
+    save_key = "hp_atlas_without_bg" if extract_background else "hp_atlas_with_bg"
     save_dir = save_dir if save_dir else constants.DATASET_TO_DIR["clean"][save_key]
     print(f"[HOCUS POCUS] Saving to directory: {save_dir}")
 
@@ -387,7 +387,7 @@ def create_pocus_quality_metadata(save_dir=None):
         Directory to save metadata in
     """
     # Get save directory for US Enhance
-    save_dir = constants.DATASET_TO_DIR["clean"]["pocus_quality"]
+    save_dir = constants.DATASET_TO_DIR["clean"]["hp_quality"]
     img_dir = os.path.join(save_dir, "images")
     metadata_dir = os.path.join(save_dir, "metadata")
 
@@ -446,7 +446,7 @@ def create_pocus_noise_dataset(save_dir=None, seed=constants.SEED):
     random.seed(seed)
 
     # Set save directory
-    save_dir = save_dir if save_dir else constants.DATASET_TO_DIR["clean"]["pocus_noise"]
+    save_dir = save_dir if save_dir else constants.DATASET_TO_DIR["clean"]["hp_noise"]
     save_img_dir = os.path.join(save_dir, "images")
     save_metadata_dir = os.path.join(save_dir, "metadata")
     os.makedirs(save_img_dir, exist_ok=True)

@@ -48,6 +48,7 @@ class HocusPocusAtlasDataset(Dataset):
             img_mode=3,
             img_size=(224, 224),
             scale=True,
+            download=False,
             **metadata_kwargs
         ):
         """
@@ -71,6 +72,8 @@ class HocusPocusAtlasDataset(Dataset):
             Size to resize each image, by default (224, 224)
         scale : bool, optional
             If True, scale to float, by default True
+        download : bool, optional
+            If True, download dataset, by default False
         **metadata_kwargs : Any
             Additional keyword arguments to pass to `load_atlas_metadata`, which
             includes split, include_views, exclude_views, and peds_only
@@ -92,10 +95,18 @@ class HocusPocusAtlasDataset(Dataset):
         self.separate_background = separate_background
 
         # Load metadata
-        self.df_metadata = load_atlas_metadata(
-            separate_background=separate_background,
-            **metadata_kwargs,
-        )
+        dset_key = "atlas"
+        metadata_kwargs["separate_background"] = separate_background
+        if not separate_background:
+            dset_key = "atlas_with_bg"
+        try:
+            self.df_metadata = load_hocuspocus_metadata(dset_key, **metadata_kwargs)
+        except FileNotFoundError:
+            if not download:
+                raise FileNotFoundError(f"HocusPOCUS Atlas dataset not found! Run with `download=True` to download it.")
+            # Attempt to download
+            download_hocuspocus(dset_key)
+            self.df_metadata = load_hocuspocus_metadata(dset_key, **metadata_kwargs)
 
 
     def __len__(self):
@@ -170,6 +181,7 @@ class HocusPocusQualityDataset(Dataset):
             img_mode=3,
             img_size=(224, 224),
             scale=True,
+            download=False,
             **metadata_kwargs
         ):
         """
@@ -187,6 +199,8 @@ class HocusPocusQualityDataset(Dataset):
             Size to resize each image, by default (224, 224)
         scale : bool, optional
             If True, scale to float, by default True
+        download : bool, optional
+            If True, download dataset, by default False
         **metadata_kwargs : Any
             Additional keyword arguments to pass to `load_atlas_metadata`, which
             includes split, include_views, exclude_views, and peds_only
@@ -206,7 +220,15 @@ class HocusPocusQualityDataset(Dataset):
             assert callable(self.load_image_func), "Invalid `load_image_func`! Must be a callable function."
 
         # Load metadata
-        self.df_metadata = load_quality_metadata(**metadata_kwargs)
+        dset_key = "quality"
+        try:
+            self.df_metadata = load_hocuspocus_metadata(dset_key, **metadata_kwargs)
+        except FileNotFoundError:
+            if not download:
+                raise FileNotFoundError(f"HocusPOCUS Quality dataset not found! Run with `download=True` to download it.")
+            # Attempt to download
+            download_hocuspocus(dset_key)
+            self.df_metadata = load_hocuspocus_metadata(dset_key, **metadata_kwargs)
 
 
     def __len__(self):
@@ -266,6 +288,7 @@ class HocusPocusNoiseDataset(Dataset):
             img_mode=3,
             img_size=(224, 224),
             scale=True,
+            download=False,
             **metadata_kwargs
         ):
         """
@@ -286,6 +309,8 @@ class HocusPocusNoiseDataset(Dataset):
             Size to resize each image, by default (224, 224)
         scale : bool, optional
             If True, scale to float, by default True
+        download : bool, optional
+            If True, download dataset, by default False
         **metadata_kwargs : Any
             Additional keyword arguments to pass to `load_noise_metadata`, which
             includes split
@@ -305,7 +330,15 @@ class HocusPocusNoiseDataset(Dataset):
             assert callable(self.load_image_func), "Invalid `load_image_func`! Must be a callable function."
 
         # Load metadata
-        self.df_metadata = load_noise_metadata(**metadata_kwargs)
+        dset_key = "noise"
+        try:
+            self.df_metadata = load_hocuspocus_metadata(dset_key, **metadata_kwargs)
+        except FileNotFoundError:
+            if not download:
+                raise FileNotFoundError(f"HocusPOCUS Noise dataset not found! Run with `download=True` to download it.")
+            # Attempt to download
+            download_hocuspocus(dset_key)
+            self.df_metadata = load_hocuspocus_metadata(dset_key, **metadata_kwargs)
 
 
     def __len__(self):
@@ -381,6 +414,8 @@ class HocusPocusDataset(metaclass=_MetaDataset):
         Size to resize each image, by default (224, 224)
     scale : bool, optional
         If True, scale to float, by default True
+    download : bool, optional
+        If True, download dataset, by default False
     *args : Any
         Additional positional arguments to pass to the specific dataset class.
     **kwargs : Any
@@ -416,8 +451,10 @@ def download_hocuspocus(dataset_name="atlas"):
     Download a specific HocusPOCUS dataset
     """
     try:
-        from torchvision.datasets.utils import download_url, extract_archive
-
+        from torchvision.datasets.utils import download_and_extract_archive
+    except ImportError:
+        raise ImportError("[HocusPOCUS Download] Please ensure `torchvision` is installed!")
+    try:
         # Download and extract zip files
         download_and_extract_archive(
             url=constants.DATASET_INFO[dataset_name]["url"],
@@ -425,10 +462,13 @@ def download_hocuspocus(dataset_name="atlas"):
             filename=constants.DATASET_INFO[dataset_name]["filename"],
             md5=constants.DATASET_INFO[dataset_name]["md5"],
         )
+        # If downloading atlas without bg, download backgrounds as well
+        if dataset_name == "atlas":
+            download_hocuspocus("atlas_bg_only")
     except:
         raise RuntimeError(
 f"""
-Automatic download failed! Please download `{dataset_name}` data file manually.
+ [HocusPOCUS Download] Automatic download failed! Please download `{dataset_name}` data file manually.
 1. Navigate to the Zenodo repository
     {os.path.basename(constants.DATASET_INFO[dataset_name]["url"])}
 2. Download the zip file from the Zenodo repository or its Zenodo data link: 
@@ -499,7 +539,7 @@ def load_atlas_metadata(
     exclude_views = set(exclude_views) if exclude_views is not None else set([])
 
     # Specify data directory
-    key = "pocus_without_bg" if separate_background else "pocus_with_bg"
+    key = "hp_atlas_without_bg" if separate_background else "hp_atlas_with_bg"
     data_dir = constants.DATASET_TO_DIR["clean"][key]
 
     # Get metadata file
@@ -555,7 +595,7 @@ def load_quality_metadata(
     exclude_views : list, optional
         Blacklist of views whose images are excluded, by default None
     """
-    key = "pocus_quality"
+    key = "hp_quality"
     valid_views = constants.DATASET_TO_VIEWS[key]["all"]
     include_views = set(include_views) if include_views is not None else set(valid_views)
     exclude_views = set(exclude_views) if exclude_views is not None else set([])
@@ -595,7 +635,7 @@ def load_noise_metadata(split=None):
         from those. Otherwise, uses data from all splits
     """
     # Get metadata file
-    data_dir = constants.DATASET_TO_DIR["clean"]["pocus_noise"]
+    data_dir = constants.DATASET_TO_DIR["clean"]["hp_noise"]
     df_metadata = pd.read_csv(os.path.join(data_dir, "metadata", "metadata.csv"))
 
     # Prepend data directory
