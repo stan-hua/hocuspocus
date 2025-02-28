@@ -38,9 +38,7 @@ from config import constants
 from src.utils.data import load_data, dataset, utils as data_utils, viz_utils
 from src.utils.model import load_model
 
-
-# Load hocuspocus library
-# TODO: Remove after packaging
+# Load HocusPOCUS library
 sys.path.append(os.path.dirname(constants.DIR_PROJECT))
 from hocuspocus import HocusPocusDataset, load_hocuspocus_metadata
 
