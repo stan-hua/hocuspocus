@@ -567,7 +567,7 @@ def load_atlas_metadata(
     # Create path to background, if specified
     df_metadata["background_path"] = None
     if separate_background:
-        background_dir = constants.DATASET_TO_DIR["clean"]["background"]
+        background_dir = constants.DATASET_TO_DIR["clean"]["hp_atlas_only_bg"]
         df_metadata["background_path"] = df_metadata["video_id"].apply(
             lambda video_idx: os.path.join(background_dir, f"{video_idx}-background.png")
         )

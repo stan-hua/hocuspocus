@@ -312,7 +312,7 @@ def process_pocus_atlas_dataset(
         background_save_path = None
         if extract_background:
             background_save_path = os.path.join(
-                constants.DATASET_TO_DIR["clean"]["background"],
+                constants.DATASET_TO_DIR["clean"]["hp_atlas_only_bg"],
                 f"{video_idx}-background.png"
             )
         frames_paths, background_save_path = ultraml.convert_video_to_frames(
