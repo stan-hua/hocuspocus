@@ -40,7 +40,7 @@ from src.utils.model import load_model
 
 # Load HocusPOCUS library
 sys.path.append(os.path.dirname(constants.DIR_PROJECT))
-from hocuspocus import HocusPocusDataset, load_hocuspocus_metadata
+from hocuspocus_ood import HocusPocusDataset, load_hocuspocus_metadata
 
 
 ################################################################################

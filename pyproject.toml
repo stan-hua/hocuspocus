@@ -1,5 +1,5 @@
 [project]
-name = "hocuspocus"
+name = "hocuspocus_ood"
 version = "0.0.1"
 authors = [
   { name="Stanley Hua", email="stanley.z.hua@gmail.com" },
