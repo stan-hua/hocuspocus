@@ -4,7 +4,7 @@ version = "0.0.1"
 authors = [
   { name="Stanley Hua", email="stanley.z.hua@gmail.com" },
 ]
-description = "An out-of-distribution (OOD) detection dataset for point-of-care ultrasound (POCUS)"
+description = "HocusPOCUS: An out-of-distribution (OOD) detection dataset for point-of-care ultrasound"
 readme = "README.md"
 requires-python = ">=3.8"
 classifiers = [
@@ -18,10 +18,14 @@ Homepage = "https://github.com/stan-hua/hocuspocus"
 Issues = "https://github.com/stan-hua/hocuspocus/issues"
 
 [project.dependencies]
+fire = "0.6.0"
+joblib = "*"
 numpy = ">=1.19.2"
 torch = ">=1.7.1"
 torchvision = ">=0.8.2"
 ultraml = "*"
+tqdm = "*"
+opencv_python_headless = ">4.10.0.84"
 
 [build-system]
 requires = ["setuptools", "wheel"]

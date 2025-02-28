@@ -171,5 +171,8 @@ cython_debug/
 .pypirc
 
 # Remove batch files
-prep_dataset.sh
-slurm
+./slurm
+slurm/logs/
+
+# Remove local environment files
+.envrc
