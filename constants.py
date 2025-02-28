@@ -47,7 +47,7 @@ DATASET_TO_DIR = {
     "clean": {
         "hp_atlas_with_bg": os.path.join(CLEAN_DATA_DIR, "hp_atlas_with_bg"),
         "hp_atlas_without_bg": os.path.join(CLEAN_DATA_DIR, "hp_atlas_without_bg"),
-        "background": os.path.join(CLEAN_DATA_DIR, "hp_atlas_only_bg"),
+        "hp_atlas_only_bg": os.path.join(CLEAN_DATA_DIR, "hp_atlas_only_bg"),
         "hp_noise": os.path.join(CLEAN_DATA_DIR, "hp_noise"),
         "hp_quality": os.path.join(CLEAN_DATA_DIR, "hp_quality"),
     }
