@@ -1,8 +1,3 @@
-# HocusPocus
-A out-of-distribution (OOD) detection dataset for point-of-care ultrasound (POCUS)
-
-
-
 <!-- OPTIONAL: Project Logo
 <p align="center">
   <img src="[OPT FILL: Path/link to logo image]" alt="Logo" style="width: 15%; display: block; margin: auto;">
@@ -11,15 +6,11 @@ A out-of-distribution (OOD) detection dataset for point-of-care ultrasound (POCU
 
 <h1 align="center"> HocusPOCUS Collection </h1>
 
-
-<!-- OPTIONAL: Badges with Hyperlinks
 <p align="center">
   <a href="[OPT FILL: Path/link to paper]"><img src="https://img.shields.io/badge/arXiv-2405.01535-b31b1b.svg" alt="arXiv"></a>
-  <a href="[OPT FILL: Path/link to HuggingFace]"><img src="https://img.shields.io/badge/Hugging%20Face-Organization-ff9d00" alt="Hugging Face Organization"></a>
-  <a href="[OPT FILL: Path/link to LICENSE]"><img src="https://img.shields.io/license-MIT-blue/license-MIT-blue.svg" alt="License"></a>
-  <a href="[OPT FILL: Path/link to PyPI project]"><img src="https://img.shields.io/pypi/v/[OPT FILL: Name of PyPI package].svg" alt="PyPI version"></a>
+  <a href="https://github.com/stan-hua/hocuspocus/blob/main/LICENSE"><img src="https://img.shields.io/license-MIT-blue/license-MIT-blue.svg" alt="License"></a>
+  <a href="https://pypi.org/project/hocuspocus-ood/"><img src="https://img.shields.io/pypi/v/hocuspocus_ood.svg" alt="PyPI version"></a>
 </p>
--->
 
 <p align="center">
   ⚡ An OOD benchmark for point-of-care ultrasound 🚀 ⚡ <br>
@@ -29,12 +20,11 @@ A out-of-distribution (OOD) detection dataset for point-of-care ultrasound (POCU
 
 ## 💴 About the Data
 
-**Data Description**: [MUST FILL: 1-line description of data]
-
-**Data Provider**: [MUST FILL: Remove after adding data providers]
-* [Andrei Turinsky](mailto:andrei.turinsky@sickkids.ca)
-    *  (Feb. 19, 2025) [MUST FILL: 1-line description of which data]
-
+|                | **Description**                                    | **Train/Val/Test**  |
+|----------------|----------------------------------------------------|---------------------|
+| **HP-Atlas**   | Crowd-sourced POCUS videos from 11 different views | 176/217/461 videos  |
+| **HP-Quality** | Pairs of POCUS vs. non-POCUS images                | 426/520/1154 images |
+| **HP-Noise**   | Generated images with different foreground shapes  | 480/480/960 images  |
 
 ---
 
@@ -44,7 +34,7 @@ A out-of-distribution (OOD) detection dataset for point-of-care ultrasound (POCU
 
 ```shell
 # Option 1. Available on PyPI
-pip install hocuspocus
+pip install hocuspocus_ood
 
 # Option 2. Local Pip Install
 git clone https://github.com/stan-hua/hocuspocus
@@ -55,7 +45,7 @@ pip install -e .
 
 **Load HocusPOCUS Datasets:**
 ```python
-from hocuspocus import HocusPocusDataset, load_hocuspocus_metadata
+from hocuspocus_ood import HocusPocusDataset, load_hocuspocus_metadata
 
 # Parameters
 dataset_name = "atlas"          # or "quality" or "noise"
@@ -108,7 +98,7 @@ print(dataset[0])
 ### A. Transformations
 1. **SquarePad** - zero pads image to 1:1 aspect ratio
 ```python
-from hocuspocus import SquarePad
+from hocuspocus_ood import SquarePad
 
 # Example 1. On image
 img = ...
@@ -123,7 +113,7 @@ transforms = torchvision.transforms.Compose([SquarePad(), ...])
 ### B. Augmentations
 1. **MixBackground** - shuffles and overlays batch of foreground and background images (assuming images are the same size)
 ```python
-from hocuspocus import MixBackground
+from hocuspocus_ood import MixBackground
 
 # Example 1. On batches of images
 foreground_imgs = ...
@@ -134,7 +124,7 @@ overlayed_imgs = transform(foreground_imgs, background_imgs)
 
 2. **IgnoreEmptyRandomResizedCrop** - crops in a region where >= 50% of pixels are non-zero
 ```python
-from hocuspocus import IgnoreEmptyRandomResizedCrop
+from hocuspocus_ood import IgnoreEmptyRandomResizedCrop
 
 # Example 1. In a composed transform
 import torchvision
@@ -145,7 +135,7 @@ transforms = torchvision.transforms.Compose([IgnoreEmptyRandomResizedCrop(), ...
 1. **ImbalancedDatasetSampler** - samples data points equally from each class in each batch
 ```python
 from torch.utils.data import DataLoader
-from hocuspocus import ImbalancedDatasetSampler
+from hocuspocus_ood import ImbalancedDatasetSampler
 
 # Example 1. Given a Dataset object
 dataset = ...
@@ -156,7 +146,7 @@ dataloader = DataLoader(dataset, sampler=sampler, shuffle=False)
 2. **InfiniteBatchSampler** - samples batches infinitely from the dataset
 ```python
 from torch.utils.data import DataLoader
-from hocuspocus import ImbalancedDatasetSampler
+from hocuspocus_ood import ImbalancedDatasetSampler
 
 # Example 1. Given a Dataset object
 dataset = ...
@@ -171,7 +161,7 @@ dataloader = DataLoader(dataset, batch_sampler=batch_sampler, shuffle=False)
 **Re-create HocusPOCUS datasets:**
 
 ```python
-from hocuspocus.scripts.create_dataset import *
+from hocuspocus_ood.scripts.create_dataset import *
 
 # (Optional) Change save directory
 save_dir = None

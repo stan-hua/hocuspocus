@@ -87,7 +87,7 @@ DATASET_INFO = {
         "description": "POCUS Atlas data to test OODness of ultrasounds in various specialties",
         "url": "https://zenodo.org/records/14941380/files/hp_atlas_without_bg.zip?download=1",
         "filename": "hp_atlas_without_bg.zip",
-        "md5": "e3200c54d51a6413ae3b361dd18c28d9",
+        "md5": "e4983a5dd2d223c77399bffa513b46f9",
         "license": "CC BY-NC 4.0",
         "n_videos": {
             "ood_train": 176,
@@ -124,7 +124,7 @@ DATASET_INFO = {
         "description": "USEnhance data of paired images from high-end vs. POCUS ultrasound machines to test OODness due to quality difference",
         "url": "https://zenodo.org/records/14941380/files/hp_quality.zip?download=1",
         "filename": "hp_quality.zip",
-        "md5": "28e53cf55a037c53a69dde6f5c940dd6",
+        "md5": "1339d813f6cea82056cc62b6483cc3ab",
         "license": "CC BY-NC 4.0",
         "n_images": {
             "ood_train": 426,
@@ -144,7 +144,7 @@ DATASET_INFO = {
         "description": "Simulated POCUS images with controlled noise",
         "url": "https://zenodo.org/records/14941380/files/hp_noise.zip?download=1",
         "filename": "hp_noise.zip",
-        "md5": "4bc4b00c9cb5ddb11b5ae6e7f019c214",
+        "md5": "f812678d3d23449243cc0a280784187f",
         "license": "CC BY",
         "n_images": {
             "ood_train": 480,
@@ -161,7 +161,7 @@ DATASET_INFO = {
         "description": "POCUS Atlas data to test OODness of ultrasounds in various specialties",
         "url": "https://zenodo.org/records/14941380/files/hp_atlas_with_bg.zip?download=1",
         "filename": "hp_atlas_with_bg.zip",
-        "md5": "471495d08e219bd9255a54c123899c1f",
+        "md5": "aeb7803201e4816bce137058aa2e5276",
         "license": "CC BY-NC 4.0",
         "n_videos": {
             "ood_train": 176,
@@ -198,7 +198,7 @@ DATASET_INFO = {
         # TODO: Add Zenodo links after uploading it later
         "url": "https://zenodo.org/records/14941380/files/hp_atlas_only_bg.zip?download=1",
         "filename": "hp_atlas_only_bg.zip",
-        "md5": "731ff7d3752fa7477079417b8b22c453",
+        "md5": "056e5ea095c6c7b3b07075fa91f16997",
         "license": "CC BY-NC 4.0",
         "n_images": {
             "ood_train": 9585,
