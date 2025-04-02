@@ -84,20 +84,20 @@ SEED = 42
 # OOD Methods
 OOD_METHODS = {
     # Logit-Based Methods
-    # "ODIN": ODIN(),
+    "ODIN": ODIN(),
     # "Gram": Gram(),
-    # "MSP": MLS(output_activation="softmax"),
-    # "Entropy": Entropy(),
-    # "Energy": Energy(),
+    "MSP": MLS(output_activation="softmax"),
+    "Entropy": Entropy(),
+    "Energy": Energy(),
     "MLS": MLS(),
-    # "GEN": GEN(),
+    "GEN": GEN(),
 
-    # # Feature-Based Methods
-    # "Mahalanobis": Mahalanobis(eps=0.002),  # requires features & ID data
-    # "DKNN": DKNN(nearest=50),     # requires features & ID data
-    # "VIM": VIM(princ_dims=500),   # requires features & ID data
-    # "SHE": SHE(),                   # requires features & ID data
-    # "RMDS": RMDS(),                 # requires features & ID data
+    # Feature-Based Methods
+    "Mahalanobis": Mahalanobis(eps=0.002),  # requires features & ID data
+    "DKNN": DKNN(nearest=50),     # requires features & ID data
+    "VIM": VIM(princ_dims=500),   # requires features & ID data
+    "SHE": SHE(),                   # requires features & ID data
+    "RMDS": RMDS(),                 # requires features & ID data
 }
 
 OOD_LOGIT_COLS = ["ood-msp", "ood-entropy", "ood-energy", "ood-mls", "ood-gen"]

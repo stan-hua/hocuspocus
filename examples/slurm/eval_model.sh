@@ -5,6 +5,7 @@
 #SBATCH --cpus-per-task=8                 # Number of CPU cores per task
 #SBATCH --mem=48GB
 #SBATCH -o slurm/logs/slurm-eval-%j.out
+#SBATCH --time=48:00:00
 
 # If you want to do it in the terminal,
 # salloc --job-name=my_shell --nodes=1 --cpus-per-task=6 --mem=32GB
@@ -25,13 +26,13 @@
 ################################################################################
 # Specify experiment to evaluate
 EXP_NAMES=(
-    exp_adult_knee-baseline-aug
+    # exp_adult_knee-baseline-aug
     # exp_adult_knee-aug-exclude_label
 
     # exp_fetal-baseline-aug
     # exp_fetal-baseline-aug-exclude_label
 
-    # exp_peds_renal_sickkids-baseline-aug
+    exp_peds_renal_sickkids-baseline-aug
 )
 
 # Best/Last Checkpoint
@@ -40,9 +41,9 @@ CKPT_OPTION="best"
 DSETS=(
     # [HocusPOCUS]
     "hocuspocus_atlas_without_bg"
-    # "hocuspocus_quality"
-    # "hocuspocus_noise"
-    # "hocuspocus_atlas_with_bg"
+    "hocuspocus_quality"
+    "hocuspocus_noise"
+    "hocuspocus_atlas_with_bg"
 
     # # [Adult Knee] 
     # "adult_knee"
@@ -52,13 +53,13 @@ DSETS=(
     # "fetal_africa"
     # "fetal_sinai"
 
-    # # [Peds Renal]
-    # "peds_renal_sickkids"
-    # "peds_renal_stanford"
+    # [Peds Renal]
+    "peds_renal_sickkids"
+    "peds_renal_stanford"
 )
 SPLITS=(
     "val"
-    # "test"
+    "test"
 )
 
 # If True, overwrite existing results
