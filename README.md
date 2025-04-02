@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="[OPT FILL: Path/link to paper]"><img src="https://img.shields.io/badge/arXiv-2405.01535-b31b1b.svg" alt="arXiv"></a>
-  <a href="https://github.com/stan-hua/hocuspocus/blob/main/LICENSE"><img src="https://img.shields.io/license-MIT-blue/license-MIT-blue.svg" alt="License"></a>
+  <a href="https://github.com/stan-hua/hocuspocus/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a>
   <a href="https://pypi.org/project/hocuspocus-ood/"><img src="https://img.shields.io/pypi/v/hocuspocus_ood.svg" alt="PyPI version"></a>
 </p>
 
@@ -17,6 +17,9 @@
 </p>
 
 ---
+
+![image](https://github.com/user-attachments/assets/048b00a0-cb88-4dbe-8a0d-2dbc2b9108b6)
+
 
 ## 💴 About the Data
 
