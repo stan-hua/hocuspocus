@@ -7,6 +7,7 @@ Description: Used to evaluate a trained model's performance on other view
 
 # Standard libraries
 import ast
+import gc
 import math
 import json
 import logging
@@ -25,8 +26,7 @@ import torch
 import torch.nn.functional as F
 from fire import Fire
 from oodeel.methods import *
-from oodeel.datasets import OODDataset
-from oodeel.datasets.torch_data_handler import DictDataset
+from oodeel.datasets import load_data_handler
 from oodeel.eval.metrics import bench_metrics
 from PIL import Image, ImageDraw, ImageFont
 from sklearn import metrics as skmetrics
@@ -102,6 +102,9 @@ OOD_METHODS = {
 
 OOD_LOGIT_COLS = ["ood-msp", "ood-entropy", "ood-energy", "ood-mls", "ood-gen"]
 OOD_FEATURE_COLS = ["ood-mahalanobis", "ood-dknn", "ood-vim", "ood-rmds"]
+
+# Findings subdirectory for OOD method specific results
+DIR_FINDINGS_OOD = os.path.join(constants.DIR_FINDINGS, "by_ood_method")
 
 
 ################################################################################
@@ -522,20 +525,33 @@ def compute_scores_out(model, test_dataset, train_dataset=None, batch_size=16):
     """
     #  Prepare datasets
     ds_train = None
-    ood_dset_kwargs = {"backend": "torch", "input_key": "img"}
+    data_handler = load_data_handler("torch")
+    cols = ["img", "label", constants.ID_COL, "dset", "split"]
+
+    # 1. Train Dataset
     if train_dataset is not None:
-        train_dict_dataset = convert_to_dict_dataset(train_dataset)
-        ds_train = OODDataset(train_dict_dataset, **ood_dset_kwargs).prepare(
-            batch_size=batch_size, shuffle=True, num_workers=min(8, os.cpu_count()),
+        ds_train = data_handler.prepare(
+            train_dataset,
+            columns=cols,
+            batch_size=batch_size,
+            shuffle=True,
+            num_workers=min(8, os.cpu_count()),
         )
-    test_dict_dataset = convert_to_dict_dataset(test_dataset)
-    ds_test = OODDataset(test_dict_dataset, **ood_dset_kwargs).prepare(
-            batch_size=batch_size, num_workers=min(8, os.cpu_count()))
+
+    # Test Dataset
+    ds_test = data_handler.prepare(
+        test_dataset,
+        columns=cols,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=min(8, os.cpu_count()),
+    )
 
     # Store OOD scores for each OOD method
     method_to_scores = {}
     for ood_name, ood_method_obj in OOD_METHODS.items():
         print("Starting to evaluate OOD method: " + ood_name)
+        ood_method_obj = deepcopy(ood_method_obj)
         ood_kwargs = {}
         if ood_name in ["Mahalanobis", "DKNN", "VIM", "RMDS"]:
             ood_kwargs["feature_layers_id"] = [-2]
@@ -561,13 +577,49 @@ def compute_scores_out(model, test_dataset, train_dataset=None, batch_size=16):
         scores, _ = ood_method_obj.score(ds_test)
         print("Computing OOD scores...DONE")
         method_to_scores["ood-" + ood_name.lower()] = scores
+        # Delete OOD method to save space
+        del ood_method_obj
+        gc.collect()
 
     return method_to_scores
 
 
 ################################################################################
+#                                Paper Sections                                #
+################################################################################
+def unseen_views_best_ood_method():
+    """
+    To identify the best performing OOD method, we 
+    """
+
+
+
+
+################################################################################
 #                               Specific Figures                               #
 ################################################################################
+# python -m scripts.eval_model create_paper_results --ood_col="ood-mahalanobis"
+def create_paper_results_by_method(exp_names=None, ood_col="ood-mls"):
+    exp_names = exp_names or [
+        "exp_adult_knee-baseline-aug",
+        "exp_fetal-baseline-aug",
+        "exp_peds_renal_sickkids-baseline-aug",
+    ]
+    save_dir = os.path.join(DIR_FINDINGS_OOD, ood_col)
+
+    # Table 1
+    create_table_1(exp_names=exp_names, save_dir=save_dir, ood_col=ood_col)
+    # Table 3
+    create_table_3(save_dir=save_dir, ood_col=ood_col)
+    # Table 4
+    create_table_4(exp_names=exp_names, save_dir=save_dir, ood_col=ood_col)
+
+    # Figure 2
+    create_figure_2(save_dir=save_dir, ood_col=ood_col)
+    # Figure 3
+    create_figure_3(save_dir=save_dir, ood_col=ood_col)
+
+
 def create_table_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
     # Default arguments
     exp_names = exp_names or [
@@ -692,9 +744,9 @@ def create_figure_2(save_dir=constants.DIR_FINDINGS, **kwargs):
     fig, axs = plt.subplots(1, 3)
 
     # Create 3 subplots
-    create_figure_2_knee_plot(ax=axs[0])
-    create_figure_2_maternal_fetal_plot(ax=axs[1])
-    create_figure_2_peds_renal_plot(ax=axs[2])
+    create_figure_2_knee_plot(ax=axs[0], **kwargs)
+    create_figure_2_maternal_fetal_plot(ax=axs[1], **kwargs)
+    create_figure_2_peds_renal_plot(ax=axs[2], **kwargs)
 
     # Save figure
     plt.subplots_adjust(wspace=0.8)
@@ -709,10 +761,10 @@ def create_figure_3(save_dir=constants.DIR_FINDINGS, **kwargs):
     fig, axs = plt.subplots(1, 3)
 
     # Axis 1. OOD detection <- off-target diseases
-    create_figure_3_diseases(ax=axs[0])
+    create_figure_3_diseases(ax=axs[0], **kwargs)
 
     # Axis 2. OOD detection -> class imbalance in inliers
-    create_figure_3_label_imbalance(ax1=axs[1], ax2=axs[2], legend=True)
+    create_figure_3_label_imbalance(ax1=axs[1], ax2=axs[2], legend=True, **kwargs)
 
     # Save figure
     plt.subplots_adjust(wspace=0.4)
@@ -1531,7 +1583,7 @@ def create_figure_2_peds_renal_plot(exp_name=None, split="test", ood_col="ood-ml
 ################################################################################
 #                          Figure 3 Helper Functions                           #
 ################################################################################
-def create_figure_3_diseases(ax=None, legend=False):
+def create_figure_3_diseases(ax=None, legend=False, **kwargs):
     # Set color palette
     palette = [
         "#6E82B5",  # Dusty Blue
@@ -1541,7 +1593,7 @@ def create_figure_3_diseases(ax=None, legend=False):
 
     # Get data for figure 3
     # NOTE: Assumes it's sorted by disease severity
-    df_diseases = create_table_3(save_dir=None)
+    df_diseases = create_table_3(save_dir=None, **kwargs)
     df_diseases = df_diseases.reset_index()
 
     # Create a bar plot for % Out (id_fpr)
@@ -1595,14 +1647,14 @@ def create_figure_3_diseases(ax=None, legend=False):
     return plt.gca()
 
 
-def create_figure_3_label_imbalance(ax1=None, ax2=None, legend=False):
+def create_figure_3_label_imbalance(ax1=None, ax2=None, legend=False, **kwargs):
     palette = [
         "#7D85A7",  # Slate Blue
         "#F4A2A2",  # Light Coral Red
     ]
 
     # Get imbalanced data
-    df_label_imb = create_table_4(save_dir=None).reset_index()
+    df_label_imb = create_table_4(save_dir=None, **kwargs).reset_index()
     df_label_imb = df_label_imb.rename(columns={
         "% All": "All",
         "% Inliers": "Inlier",
@@ -2105,7 +2157,7 @@ def get_id_labels(exp_hparams):
     return id_labels
 
 
-def convert_to_dict_dataset(dataset, keys=None):
+def convert_to_dict_dataset(dataset, columns=None):
     """
     Convert torch Dataset to oodeel.DictDataset
 
@@ -2113,7 +2165,7 @@ def convert_to_dict_dataset(dataset, keys=None):
     ----------
     dataset : torch.utils.data.Dataset
         PyTorch Dataset, where each item is a dictionary
-    keys : list, optional
+    columns : list, optional
         List of keys to specify for each item (if tuple). If each item is a
         dictionary, then the keys will be inferred from the first item
 
@@ -2122,18 +2174,18 @@ def convert_to_dict_dataset(dataset, keys=None):
     oodeel.datasets.torch_data_handler.DictDataset
         Dataset format used by oodeel for post-hoc evaluation
     """
-    # Infer keys
-    if not keys:
+    # Infer columns
+    if not columns:
         first_item = dataset[0]
         if not isinstance(first_item, dict):
             raise RuntimeError(
                 "[convert_to_dict_dataset] Please provide `keys` explicitly, "
                 "if each dataset item is not a dict!"
             )
-        keys = list(first_item.keys())
+        columns = list(first_item.keys())
 
     # Convert to DictDataset
-    dict_dataset = DictDataset(dataset, output_keys=keys)
+    dict_dataset = DictDataset(dataset, columns)
     return dict_dataset
 
 
@@ -2599,6 +2651,15 @@ def infer_dset(eval_hparams: EvalHparams):
     train_dataset = dataset.ViewDatasetDataframe(df_train, exp_hparams)
     infer_dataset = dataset.ViewDatasetDataframe(df_split, exp_hparams)
 
+    # Skip, if already exists and is complete
+    if os.path.exists(pred_save_path):
+        df_curr = pd.read_csv(pred_save_path)
+        # If all columns already exist, then skip
+        cols = ["ood-" + k.lower() for k in list(OOD_METHODS.keys())]
+        if set(cols).issubset(set(df_curr.columns)):
+            LOGGER.info(f"[Infer] Inference already exists! Skipping...")
+            return
+
     # Store model predictions
     df_preds = predict_with_dataset(model, infer_dataset)
     df_split = pd.concat([df_split, df_preds], axis=1)
@@ -2618,6 +2679,7 @@ def infer_dset(eval_hparams: EvalHparams):
 if __name__ == "__main__":
     Fire({
         "main": EvalHparams,
+        "create_paper_results": create_paper_results_by_method,
         "create_table_1": create_table_1,
         "create_table_3": create_table_3,
         "create_table_4": create_table_4,
