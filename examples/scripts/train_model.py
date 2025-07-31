@@ -163,9 +163,19 @@ def run(hparams, dm, results_dir=constants.DIR_TRAIN_RUNS, fold=0):
     # 1. Model checkpointing
     if hparams.get("checkpoint"):
         LOGGER.info("Storing model checkpoints...")
+        # NOTE: Save every 5 epochs, last epoch and best validation epoch ckpts
         callbacks.append(
-            ModelCheckpoint(dirpath=experiment_dir, save_last=True,
-                            monitor="val_loss" if includes_val else None))
+            ModelCheckpoint(
+                dirpath=experiment_dir,
+                save_last=True,
+                monitor="val_loss" if includes_val else None,
+        ))
+        callbacks.append(
+            ModelCheckpoint(
+                dirpath=experiment_dir,
+                every_n_epochs=5,
+                save_top_k=-1,
+        ))
     # 2. Stochastic Weight Averaging
     if hparams.get("swa"):
         LOGGER.info("Performing stochastic weight averaging (SWA)...")

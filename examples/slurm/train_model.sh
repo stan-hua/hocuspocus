@@ -22,12 +22,8 @@
 ################################################################################
 #                                Model Training                                #
 ################################################################################
-# srun python -m scripts.train_model -c "exp_adult_knee-baseline.ini"
-# srun python -m scripts.train_model -c "exp_fetal-baseline.ini"
-# srun python -m scripts.train_model -c "exp_peds_renal_sickkids-baseline.ini"
-
 # srun python -m scripts.train_model -c "exp_adult_knee-baseline-aug.ini"
-# srun python -m scripts.train_model -c "exp_fetal-baseline-aug.ini"
+srun python -m scripts.train_model -c "exp_fetal-baseline-aug.ini"
 # srun python -m scripts.train_model -c "exp_peds_renal_sickkids-baseline-aug.ini"
 
 # srun python -m scripts.train_model -c "exp_adult_knee-aug-exclude_label.ini"
