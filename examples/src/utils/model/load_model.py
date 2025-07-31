@@ -88,8 +88,8 @@ class ModelWrapper(L.LightningModule):
         if self.hparams.get("class_weights"):
             class_weights = self.hparams.get("class_weights")
             LOGGER.info(f"[Model] Using weighted cross-entropy loss! Weights: {class_weights}")
-            loss_kwargs["weight"] = class_weights
-        self.loss = torch.nn.CrossEntropyLoss()
+            loss_kwargs["weight"] = torch.tensor(class_weights, dtype=torch.float32)
+        self.loss = torch.nn.CrossEntropyLoss(**loss_kwargs)
 
         # Evaluation metrics
         metric_kwargs = {

@@ -176,3 +176,10 @@ slurm/logs/
 
 # Remove local environment files
 .envrc
+
+# Ignore logs
+logs
+
+/data
+/examples/data
+!*/data/
