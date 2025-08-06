@@ -606,7 +606,9 @@ class ViewDatasetDataframe(torch.utils.data.Dataset):
 
         # Convert label to integer
         store_label = label
-        if isinstance(store_label, str) and store_label.isnumeric():
+        if store_label is None or pd.isnull(store_label):
+            store_label = -1
+        elif isinstance(store_label, str) and store_label.isnumeric():
             store_label = int(store_label)
         elif isinstance(store_label, float):
             store_label = int(store_label)

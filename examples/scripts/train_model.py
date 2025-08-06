@@ -269,9 +269,6 @@ def main(conf):
     # 1.1 Get number of classes
     hparams["num_classes"] = len(dm.get_unique_labels()[0])
 
-    # 1.2 Get class weights according to training set distribution
-    hparams["class_weights"] = dm.compute_class_weights(split="train")
-
     # 2.1 Run experiment
     if hparams["cross_val_folds"] == 1:
         run(hparams, dm, constants.DIR_TRAIN_RUNS)

@@ -9,6 +9,7 @@ Note: `hparams` is a direct dependence on arguments in `model_training.py`.
 # Standard libraries
 import logging
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -84,12 +85,7 @@ class ModelWrapper(L.LightningModule):
             self.train_aug = v2.MixUp(num_classes=self.hparams["num_classes"])
 
         # Define loss
-        loss_kwargs = {}
-        if self.hparams.get("class_weights"):
-            class_weights = self.hparams.get("class_weights")
-            LOGGER.info(f"[Model] Using weighted cross-entropy loss! Weights: {class_weights}")
-            loss_kwargs["weight"] = torch.tensor(class_weights, dtype=torch.float32)
-        self.loss = torch.nn.CrossEntropyLoss(**loss_kwargs)
+        self.loss = torch.nn.CrossEntropyLoss()
 
         # Evaluation metrics
         metric_kwargs = {
@@ -537,7 +533,8 @@ def load_pretrained_model(exp_name=None, model_dir=None, hparams=None,
         Hyperparameters, by default None
     ckpt_option : str
         Choice of "best" checkpoint (based on validation set) or "last"
-        checkpoint file, by default "best"
+        checkpoint file, by default "best". If "epoch_{num}" is provided,
+        it looks for the checkpoint with this exact epoch number.
 
     Returns
     -------
@@ -558,7 +555,11 @@ def load_pretrained_model(exp_name=None, model_dir=None, hparams=None,
 
     # 2. Load existing model and send to device
     # 2.1 Get checkpoint path
-    if ckpt_option == "last":
+    if ckpt_option.startswith("epoch_"):
+        epoch = int(ckpt_option.split("_")[-1])
+        LOGGER.info(f"Loading pre-trained model weights from epoch {epoch}...")
+        ckpt_path = find_specific_ckpt_path(epoch, model_dir)
+    elif ckpt_option == "last":
         LOGGER.info("Loading `last` pre-trained model weights...")
         ckpt_path = find_last_ckpt_path(model_dir)
     else:
@@ -684,8 +685,22 @@ def find_best_ckpt_path(path_exp_dir=None, exp_name=None):
                            f"\nDirectory: {path_exp_dir}")
 
     if len(ckpt_paths) > 1:
-        raise RuntimeError("More than 1 checkpoint file (.ckpt) found besides "
-                           f"last.ckpt! \nDirectory: {path_exp_dir}")
+        # Remove all the ones that are of the number (5x-1)
+        assert all(["epoch=" in p for p in ckpt_paths]), "Invalid .ckpt path in directory!"
+        epochs = [int(re.search(r"epoch=(\d+)-.*", p).group(1)) for p in ckpt_paths]
+        epochs = [e for e in epochs if (e + 1) % 5 != 0]
+
+        # CASE 1: Failed to find it
+        if len(epochs) == 0:
+            print("Failed to find the ckpt for the best epoch, using the last one instead!")
+            return os.path.join(os.path.dirname(ckpt_paths[0]), "last.ckpt")
+
+        # CASE 2: More than 2 non-5 multipliers
+        if len(epochs) > 1:
+            raise RuntimeError(
+                "More than 1 best checkpoint file (.ckpt)! "
+                f" \nDirectory: {path_exp_dir}")
+        ckpt_paths = [p for p in ckpt_paths if f"epoch={epochs[0]}-" in p]
 
     return ckpt_paths[0]
 
@@ -727,6 +742,50 @@ def find_last_ckpt_path(path_exp_dir=None, exp_name=None):
     # Raise error, if no ckpt paths  found
     if not ckpt_paths:
         raise RuntimeError("No last epoch model checkpoint (.ckpt) found! "
+                           f"\nDirectory: {path_exp_dir}")
+
+    return ckpt_paths[0]
+
+
+def find_specific_ckpt_path(epoch, path_exp_dir=None, exp_name=None):
+    """
+    Finds the path to the last model checkpoint.
+
+    Parameters
+    ----------
+    epoch : int
+        Epoch number of checkpoint to look at
+    path_exp_dir : str
+        Path to a trained model directory
+    exp_name : str
+        Experiment name
+
+    Returns
+    -------
+    str
+        Path to PyTorch Lightning last model checkpoint
+
+    Raises
+    ------
+    RuntimeError
+        If no valid ckpt files found
+    """
+    # INPUT: Ensure at least one of `path_exp_dir` or `exp_name` is provided
+    assert path_exp_dir or exp_name
+
+    # If only `exp_name` provided, attempt to find experiment training directory
+    if not path_exp_dir and exp_name:
+        path_exp_dir = get_exp_dir(exp_name, on_error="raise")
+
+    # Look for checkpoint files
+    ckpt_paths = [str(path) for path in Path(path_exp_dir).rglob("*.ckpt")]
+
+    # Get specific checkpoint
+    ckpt_paths = [path for path in ckpt_paths if f"epoch={epoch}-" in path]
+
+    # Raise error, if no ckpt paths  found
+    if not ckpt_paths:
+        raise RuntimeError(f"No epoch {epoch}  model checkpoint (.ckpt) found! "
                            f"\nDirectory: {path_exp_dir}")
 
     return ckpt_paths[0]

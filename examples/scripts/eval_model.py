@@ -23,12 +23,14 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 import torch
+import torchvision.transforms.v2 as T
 import torch.nn.functional as F
 from fire import Fire
 from oodeel.methods import *
 from oodeel.datasets import load_data_handler
 from oodeel.eval.metrics import bench_metrics
 from PIL import Image, ImageDraw, ImageFont
+from scipy.stats import bootstrap
 from sklearn import metrics as skmetrics
 from torchvision.io import read_image
 from tqdm import tqdm
@@ -36,6 +38,7 @@ from tqdm import tqdm
 # Custom libraries
 from config import constants
 from src.utils.data import load_data, dataset, utils as data_utils, viz_utils
+from src.utils.data.augmentations import SpeckleNoise
 from src.utils.model import load_model
 
 # Load HocusPOCUS library
@@ -102,6 +105,7 @@ OOD_METHODS = {
 
 OOD_LOGIT_COLS = ["ood-msp", "ood-entropy", "ood-energy", "ood-mls", "ood-gen"]
 OOD_FEATURE_COLS = ["ood-mahalanobis", "ood-dknn", "ood-vim", "ood-rmds"]
+OOD_COLS = OOD_LOGIT_COLS + OOD_FEATURE_COLS
 
 # Findings subdirectory for OOD method specific results
 DIR_FINDINGS_OOD = os.path.join(constants.DIR_FINDINGS, "by_ood_method")
@@ -133,6 +137,8 @@ class EvalHparams:
 
     # Flags
     overwrite_existing : bool = OVERWRITE_EXISTING  # If True, overwrite existing predictions
+    noise : float = 0                   # Variance when simulating noise (low=0.1, medium=0.3, high=0.5)
+    blur : float = 0                    # Sigma parameter for Gaussian blur (low=1, medium=3, high=5)
     ############################################################################
     #                                  Evaluation                              #
     ############################################################################
@@ -219,7 +225,6 @@ class EvalHparams:
             task_to_validate = {
                 "infer": self.validate_for_inference,
                 "analyze": self.validate_for_evaluation,
-                "check_adult_vs_child": self.validate_for_evaluation,
             }
             LOGGER.info(f"[Task `{self.task}`] Validating input...")
             task_to_validate[self.task]()
@@ -585,14 +590,147 @@ def compute_scores_out(model, test_dataset, train_dataset=None, batch_size=16):
 
 
 ################################################################################
-#                                Paper Sections                                #
+#                  Establishing a Baseline for OMS Detection                   #
 ################################################################################
-def unseen_views_best_ood_method():
-    """
-    To identify the best performing OOD method, we 
-    """
+def create_table_1():
+    exp_name = "exp_adult_knee-aug-exclude_label"
+    eval_hparams = EvalHparams(exp_name=exp_name)
+    eval_hparams.load_hyperparameters()
+    exp_hparams = eval_hparams["exp_hparams"]
+    id_dset = exp_hparams["dset"]
+    label_col = exp_hparams["label_col"]
+    split = "test"
 
+    # Load inference for ID dataset
+    df_preds_in = eval_hparams.get_predictions(dset=id_dset, split=split)
 
+    # Fix labels
+    if df_preds_in[label_col].nunique() == 1 and -1 in df_preds_in[label_col].unique():
+        df_metadata = dataset.load_metadata(dset=id_dset)
+        dataset.encode_labels(df_metadata, exp_hparams)
+        df_preds_in = pd.merge(
+            df_preds_in.drop(columns=[label_col]), df_metadata[["id", label_col]],
+            on="id", how="left",
+        )
+
+    # Accumulate metric values
+    accum_metrics = []
+
+    ############################################################################
+    #                     1. Held-Out Dataset (HP-Atlas)                       #
+    ############################################################################
+    # Remove held-out label
+    df_preds_in_curr = df_preds_in.dropna(subset=label_col)
+    # Load inference for OOD dataset
+    ood_dset = "hocuspocus_atlas_without_bg"
+    df_preds_out = eval_hparams.get_predictions(dset=ood_dset, split=split)
+
+    # NOTE: Computing average OOD score across video first
+    for ood_col in OOD_COLS:
+        shared_kwargs = {"ood_col": ood_col, "agg_col": "video_id"}
+        df_curr = pd.DataFrame([compute_agg_ood_metrics_table(
+            df_preds_in_curr, df_preds_out, **shared_kwargs)[1]])
+        curr_auroc = df_curr["auroc_avg"].iloc[0]
+        accum_metrics.append({
+            "ood_col": ood_col,
+            "auroc": curr_auroc,
+            "ood_dset": "Held-Out Dataset"
+        })
+
+    ############################################################################
+    #          2. Held-Out Class (Knee Dataset w/ Patient Overlap)             #
+    ############################################################################
+    # Designate held-out label as OOD
+    missing_mask = df_preds_in[label_col].isna()
+    df_preds_in_curr = df_preds_in[~missing_mask]
+    df_preds_out = df_preds_in[missing_mask]
+
+    for ood_col in OOD_COLS:
+        shared_kwargs = {"ood_col": ood_col}
+        df_curr = pd.DataFrame([compute_all_ood_metrics(
+            df_preds_in_curr[ood_col], df_preds_out[ood_col])])
+        curr_auroc = df_curr["auroc"].iloc[0]
+        accum_metrics.append({
+            "ood_col": ood_col,
+            "auroc": curr_auroc,
+            "ood_dset": "Held-Out Class w/ Overlap",
+        })
+
+    ############################################################################
+    #         3. Held-Out Class (Knee Dataset w/o Patient Overlap)             #
+    ############################################################################
+    # Designate held-out label as OOD
+    missing_mask = df_preds_in[label_col].isna()
+    df_preds_in_curr = df_preds_in[~missing_mask]
+    df_preds_out = df_preds_in[missing_mask]
+
+    # Re-compute metric for each column, removing a sample of overlapping patients
+    for ood_col in OOD_COLS:
+        accum_auroc_iter = []
+        for _ in range(5):
+            # Sample half of the overlapping patients
+            in_patients = set(df_preds_in_curr["patient_id"])
+            out_patients = set(df_preds_out["patient_id"])
+            overlap_patients = set(in_patients).intersection(out_patients)
+            keep_patients = np.random.choice(
+                list(overlap_patients),
+                replace=False,
+                size=len(overlap_patients)//2,
+            )
+            # Filter patients in overlap
+            keep_in_mask = df_preds_in_curr["patient_id"].isin(in_patients - (overlap_patients - set(keep_patients)))
+            df_preds_in_curr_filtered = df_preds_in_curr[keep_in_mask]
+            remove_out_mask = df_preds_out["patient_id"].isin(keep_patients)
+            df_preds_out_filtered = df_preds_out[~remove_out_mask]
+            # Compute AUROC
+            df_curr = pd.DataFrame([compute_all_ood_metrics(
+                df_preds_in_curr_filtered[ood_col], df_preds_out_filtered[ood_col])])
+            accum_auroc_iter.append(df_curr["auroc"].iloc[0])
+        # Take average
+        accum_metrics.append({
+            "ood_col": ood_col,
+            "auroc": np.mean(accum_auroc_iter),
+            "auroc_range": max(accum_auroc_iter) - min(accum_auroc_iter),
+            "ood_dset": "Held-Out Class w/o Overlap",
+        })
+
+    ############################################################################
+    #                           4. Misclassified                               #
+    ############################################################################
+    # Remove held-out label
+    df_preds_in_curr = df_preds_in.dropna(subset=label_col)
+    # Designate misclassified as OOD
+    misclassified_mask = (df_preds_in_curr["pred"] != df_preds_in_curr["label"])
+    df_preds_out = df_preds_in_curr[misclassified_mask]
+    df_preds_in_curr = df_preds_in_curr[~misclassified_mask]
+
+    # Compute scores
+    for ood_col in OOD_COLS:
+        df_curr = pd.DataFrame([compute_all_ood_metrics(
+            df_preds_in_curr[ood_col], df_preds_out[ood_col])])
+        curr_auroc = df_curr["auroc"].iloc[0]
+        accum_metrics.append({
+            "ood_col": ood_col,
+            "auroc": curr_auroc,
+            "ood_dset": "Misclassified",
+        })
+
+    # Print the table
+    df_metrics = pd.DataFrame(accum_metrics)
+
+    # Pivot table
+    df_metrics_by_ood_dset = pd.pivot(
+        df_metrics,
+        columns="ood_dset",
+        index="ood_col",
+        values="auroc",
+    )
+    df_metrics_by_ood_dset = df_metrics_by_ood_dset.round(2)
+
+    # Save table
+    save_path = os.path.join(constants.DIR_FINDINGS, "table_1.csv")
+    col_order = ["Held-Out Dataset", "Held-Out Class w/ Overlap", "Held-Out Class w/o Overlap", "Misclassified"]
+    df_metrics_by_ood_dset.loc[OOD_COLS, col_order].to_csv(save_path)
 
 
 ################################################################################
@@ -2233,12 +2371,19 @@ def create_save_dir_inference(eval_hparams: EvalHparams):
     # Change base directory if using test-time adaptations
     dir_inference = create_base_save_dir(constants.DIR_INFERENCE, eval_hparams)
 
+    # Final portion of path will be the split + simulated noise/blur
+    split_w_suffix = eval_hparams["split"] 
+    for key in ["blur", "noise"]:
+        val = eval_hparams[key]
+        if val:
+            split_w_suffix += f"_{key}={val}"
+
     # Create inference directory path
     base_save_dir = os.path.join(
         dir_inference,
         eval_hparams["exp_name"],
         eval_hparams["dset"],
-        eval_hparams["split"],
+        split_w_suffix,
     )
 
     # Add subdirectory based on additional params
@@ -2647,8 +2792,26 @@ def infer_dset(eval_hparams: EvalHparams):
         label_map = dict(zip(unique_labels, unique_enc_labels))
         df_split[label_col] = df_split[label_col].map(lambda x: label_map.get(x, -1))
 
+    # Add image transforms for GaussianBlur and SpeckleNoise
+    transforms = {}
+    blur_sigma = eval_hparams["blur"]
+    noise_var = eval_hparams["noise"]
+    if blur_sigma:
+        LOGGER.info(f"[Inference] Adding Gaussian Blur Transform: {blur_sigma}")
+        key = "post-processing"
+        transforms[key] = [transforms[key]] if key in transforms else []
+        transforms[key].append(T.GaussianBlur(kernel_size=5, sigma=blur_sigma))
+        transforms[key] = T.Compose(transforms[key])
+    if noise_var:
+        LOGGER.info(f"[Inference] Adding SpeckleNoise Transform: {noise_var}")
+        key = "post-processing"
+        transforms[key] = [transforms[key]] if key in transforms else []
+        transforms[key].append(SpeckleNoise(noise_var))
+        transforms[key] = T.Compose(transforms[key])
+    transforms = transforms if transforms else None
+
     # Define dataset to load data
-    train_dataset = dataset.ViewDatasetDataframe(df_train, exp_hparams)
+    train_dataset = dataset.ViewDatasetDataframe(df_train, exp_hparams, transforms=transforms)
     infer_dataset = dataset.ViewDatasetDataframe(df_split, exp_hparams)
 
     # Skip, if already exists and is complete

@@ -96,15 +96,17 @@ def load_image(
     # Apply transforms sequentially
     if type_to_transforms is not None:
         for transform_type in ["domain_adaptation", "texture", "geometric", "post-processing"]:
-            if type_to_transforms.get(transform_type) is not None:
-                # CASE 1: Domain adaptation (assumed albumentations interface)
-                if transform_type == "domain_adaptation":
-                    X = X.numpy()
-                    X = np.transpose(X, (1, 2, 0)) if img_mode == 3 else X
-                    X = type_to_transforms[transform_type](image=X)["image"]
-                # CASE 2: Other transform (assumed torchvision interface)
-                else:
-                    X = type_to_transforms[transform_type](X)
+            curr_transforms = type_to_transforms.get(transform_type)
+            if curr_transforms is None or (isinstance(curr_transforms, list) and not curr_transforms):
+                continue
+            # CASE 1: Domain adaptation (assumed albumentations interface)
+            if transform_type == "domain_adaptation":
+                X = X.numpy()
+                X = np.transpose(X, (1, 2, 0)) if img_mode == 3 else X
+                X = type_to_transforms[transform_type](image=X)["image"]
+            # CASE 2: Other transform (assumed torchvision interface)
+            else:
+                X = type_to_transforms[transform_type](X)
 
     # If specified, convert to numpy array
     if as_numpy:
