@@ -72,6 +72,7 @@ def catplot(
         bar_labels=None, exclude_bar_labels=False,
         palette=COLORS,
         plot_type="bar",
+        horizontal_lines=None,
         figsize=None,
         title=None, title_size=None,
         xlabel=None,
@@ -110,6 +111,8 @@ def catplot(
         List of colors to use for the bars, by default None.
     plot_type : str, optional
         Type of plot to create, by default "bar".
+    horizontal_lines : list, optional
+        List of y-axis values to draw horizontal lines at, by default None.
     figsize : tuple, optional
         Tuple specifying the figure size, by default None.
     title : str, optional
@@ -229,6 +232,11 @@ def catplot(
                 print("Skipping labeling of error bar container...")
                 continue
             ax.bar_label(container, fmt=bar_label_fmt, size=12, weight="semibold", **bar_kwargs)
+
+    # If specified, add horizontal lines
+    if horizontal_lines:
+        for curr_y in horizontal_lines:
+            ax.axhline(y=curr_y, color="black", linestyle="dashed", alpha=0.5)
 
     # Perform post-plot logic
     ax = post_plot_logic(
@@ -419,7 +427,13 @@ def barplot_with_ci(data, x, y, yerr_low, yerr_high, ax=None,
 
 def grouped_barplot_with_ci(
         data, x, y, hue, yerr_low, yerr_high,
-        hue_order=None, color=None, xlabel=None, ylabel=None, ax=None, legend=False,
+        hue_fmt="{hue_group}",
+        hue_order=None,
+        color=None,
+        xlabel=None,
+        ylabel=None,
+        ax=None,
+        legend=False,
         **plot_kwargs):
     """
     Create grouped bar plot with custom confidence intervals.
@@ -439,6 +453,9 @@ def grouped_barplot_with_ci(
     yerr_high : str
         Name of column with explicity upper bound on confidence interval for `y`
         interval
+    hue_fmt : str, optional
+        String formatter for hue group. Use {hue} for column name and {hue_group}
+        for items.
     hue_order : list, optional
         Explicit order to use for hue groups, by default None
     color : str, optional
@@ -503,7 +520,7 @@ def grouped_barplot_with_ci(
             x=xticks+offsets[i],
             height=df_group[y].values,
             width=width,
-            label="{} {}".format(hue, hue_group),
+            label=hue_fmt.format(hue=hue, hue_group=hue_group),
             yerr=yerr,
             **plot_kwargs)
 
@@ -515,7 +532,7 @@ def grouped_barplot_with_ci(
     ax.set_xticks(xticks, x_unique)
 
     if legend:
-        ax.legend()
+        ax.legend(title=None)
 
     return ax
 
@@ -641,14 +658,16 @@ def post_plot_logic(
         if horizontal_legend:
             ax.legend(
                 loc='upper center',
-                bbox_to_anchor=(0.5, -0.05),
+                bbox_to_anchor=(0.5, 1.05),
                 ncol=len(ax.get_legend_handles_labels()[0]),
+                title=None,
             )
         else:
             ax.legend(
                 loc='center left',
                 bbox_to_anchor=(1, 0.5),
                 ncol=1,
+                title=None,
             )
 
     # Return plot, if not saving

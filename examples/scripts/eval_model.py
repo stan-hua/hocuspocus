@@ -593,13 +593,20 @@ def compute_scores_out(model, test_dataset, train_dataset=None, batch_size=16):
 #                  Establishing a Baseline for OMS Detection                   #
 ################################################################################
 def create_table_1():
-    exp_name = "exp_adult_knee-aug-exclude_label"
+    # exp_name = "exp_adult_knee-aug-exclude_label"
+    exp_name = "exp_fetal-baseline-aug-exclude_label"
     eval_hparams = EvalHparams(exp_name=exp_name)
     eval_hparams.load_hyperparameters()
     exp_hparams = eval_hparams["exp_hparams"]
     id_dset = exp_hparams["dset"]
     label_col = exp_hparams["label_col"]
     split = "test"
+
+    # Set random state for bootstrap
+    seed = 42
+    rng = np.random.default_rng(seed)
+    n_bootstrap = 1000
+    alpha = 0.05
 
     # Load inference for ID dataset
     df_preds_in = eval_hparams.get_predictions(dset=id_dset, split=split)
@@ -619,6 +626,7 @@ def create_table_1():
     ############################################################################
     #                     1. Held-Out Dataset (HP-Atlas)                       #
     ############################################################################
+    print("Bootstrapping Scenario 1: Held-Out Dataset...")
     # Remove held-out label
     df_preds_in_curr = df_preds_in.dropna(subset=label_col)
     # Load inference for OOD dataset
@@ -627,76 +635,69 @@ def create_table_1():
 
     # NOTE: Computing average OOD score across video first
     for ood_col in OOD_COLS:
-        shared_kwargs = {"ood_col": ood_col, "agg_col": "video_id"}
-        df_curr = pd.DataFrame([compute_agg_ood_metrics_table(
-            df_preds_in_curr, df_preds_out, **shared_kwargs)[1]])
-        curr_auroc = df_curr["auroc_avg"].iloc[0]
-        accum_metrics.append({
-            "ood_col": ood_col,
-            "auroc": curr_auroc,
-            "ood_dset": "Held-Out Dataset"
-        })
+        curr_row = {"ood_col": ood_col, "ood_dset": "Held-Out Dataset"}
+        curr_row.update(bootstrap_auroc(
+            id_scores=df_preds_in_curr[ood_col].to_numpy(),
+            ood_scores=df_preds_out.groupby("video_id")[ood_col].mean().to_numpy(),
+        ))
+        accum_metrics.append(curr_row)
 
     ############################################################################
     #          2. Held-Out Class (Knee Dataset w/ Patient Overlap)             #
     ############################################################################
+    print("Bootstrapping Scenario 2: Held-Out Class w/ Overlap...")
     # Designate held-out label as OOD
     missing_mask = df_preds_in[label_col].isna()
     df_preds_in_curr = df_preds_in[~missing_mask]
     df_preds_out = df_preds_in[missing_mask]
 
     for ood_col in OOD_COLS:
-        shared_kwargs = {"ood_col": ood_col}
-        df_curr = pd.DataFrame([compute_all_ood_metrics(
-            df_preds_in_curr[ood_col], df_preds_out[ood_col])])
-        curr_auroc = df_curr["auroc"].iloc[0]
-        accum_metrics.append({
-            "ood_col": ood_col,
-            "auroc": curr_auroc,
-            "ood_dset": "Held-Out Class w/ Overlap",
-        })
+        curr_row = {"ood_col": ood_col, "ood_dset": "Held-Out Class w/ Overlap"}
+        curr_row.update(bootstrap_auroc(
+            id_scores=df_preds_in_curr[ood_col].to_numpy(),
+            ood_scores=df_preds_out[ood_col].to_numpy(),
+        ))
+        accum_metrics.append(curr_row)
 
     ############################################################################
     #         3. Held-Out Class (Knee Dataset w/o Patient Overlap)             #
     ############################################################################
+    print("Bootstrapping Scenario 3: Held-Out Class w/o Patient Overlap...")
     # Designate held-out label as OOD
     missing_mask = df_preds_in[label_col].isna()
-    df_preds_in_curr = df_preds_in[~missing_mask]
-    df_preds_out = df_preds_in[missing_mask]
+    df_preds_in_curr = df_preds_in[~missing_mask].copy()
+    df_preds_out = df_preds_in[missing_mask].copy()
+
+    # Identify patients that overlap between ID and OOD
+    in_patients = set(df_preds_in_curr["patient_id"])
+    out_patients = set(df_preds_out["patient_id"])
+    all_patients = in_patients.union(out_patients)
+    overlap_patients = set(in_patients).intersection(out_patients)
+
+    # Randomly split in half for those to keep in ID and OOD
+    keep_patients = rng.choice(
+        list(overlap_patients),
+        replace=False,
+        size=len(overlap_patients)//2,
+    )
+    keep_in_mask = df_preds_in_curr["patient_id"].isin(in_patients - (overlap_patients - set(keep_patients)))
+    df_preds_in_curr = df_preds_in_curr[keep_in_mask]
+    remove_out_mask = df_preds_out["patient_id"].isin(keep_patients)
+    df_preds_out = df_preds_out[~remove_out_mask]
 
     # Re-compute metric for each column, removing a sample of overlapping patients
     for ood_col in OOD_COLS:
-        accum_auroc_iter = []
-        for _ in range(5):
-            # Sample half of the overlapping patients
-            in_patients = set(df_preds_in_curr["patient_id"])
-            out_patients = set(df_preds_out["patient_id"])
-            overlap_patients = set(in_patients).intersection(out_patients)
-            keep_patients = np.random.choice(
-                list(overlap_patients),
-                replace=False,
-                size=len(overlap_patients)//2,
-            )
-            # Filter patients in overlap
-            keep_in_mask = df_preds_in_curr["patient_id"].isin(in_patients - (overlap_patients - set(keep_patients)))
-            df_preds_in_curr_filtered = df_preds_in_curr[keep_in_mask]
-            remove_out_mask = df_preds_out["patient_id"].isin(keep_patients)
-            df_preds_out_filtered = df_preds_out[~remove_out_mask]
-            # Compute AUROC
-            df_curr = pd.DataFrame([compute_all_ood_metrics(
-                df_preds_in_curr_filtered[ood_col], df_preds_out_filtered[ood_col])])
-            accum_auroc_iter.append(df_curr["auroc"].iloc[0])
-        # Take average
-        accum_metrics.append({
-            "ood_col": ood_col,
-            "auroc": np.mean(accum_auroc_iter),
-            "auroc_range": max(accum_auroc_iter) - min(accum_auroc_iter),
-            "ood_dset": "Held-Out Class w/o Overlap",
-        })
+        curr_row = {"ood_col": ood_col, "ood_dset": "Held-Out Class w/o Overlap"}
+        curr_row.update(bootstrap_auroc(
+            id_scores=df_preds_in_curr[ood_col].to_numpy(),
+            ood_scores=df_preds_out[ood_col].to_numpy(),
+        ))
+        accum_metrics.append(curr_row)
 
     ############################################################################
     #                           4. Misclassified                               #
     ############################################################################
+    print("Bootstrapping Scenario 4: Misclassified...")
     # Remove held-out label
     df_preds_in_curr = df_preds_in.dropna(subset=label_col)
     # Designate misclassified as OOD
@@ -706,31 +707,117 @@ def create_table_1():
 
     # Compute scores
     for ood_col in OOD_COLS:
-        df_curr = pd.DataFrame([compute_all_ood_metrics(
-            df_preds_in_curr[ood_col], df_preds_out[ood_col])])
-        curr_auroc = df_curr["auroc"].iloc[0]
-        accum_metrics.append({
-            "ood_col": ood_col,
-            "auroc": curr_auroc,
-            "ood_dset": "Misclassified",
-        })
+        curr_row = {"ood_col": ood_col, "ood_dset": "Misclassified"}
+        curr_row.update(bootstrap_auroc(
+            id_scores=df_preds_in_curr[ood_col].to_numpy(),
+            ood_scores=df_preds_out[ood_col].to_numpy(),
+        ))
+        accum_metrics.append(curr_row)
 
+    ############################################################################
+    #                                 Save                                     #
+    ############################################################################
     # Print the table
     df_metrics = pd.DataFrame(accum_metrics)
+    save_path = os.path.join(constants.DIR_FINDINGS, f"table_1-{id_dset}-sep.csv")
+    df_metrics.to_csv(save_path, index=False)
+
+    # TODO: Remove this
+    df_metrics = pd.read_csv(os.path.join(constants.DIR_FINDINGS, f"table_1-{id_dset}-sep.csv"))
 
     # Pivot table
+    df_metrics["auroc_w_ci"] = df_metrics.apply(
+        lambda row: f'{row["auroc"]:.2f} ({row["ci_low"]:.2f}, {row["ci_high"]:.2f})',
+        axis=1
+    )
     df_metrics_by_ood_dset = pd.pivot(
         df_metrics,
         columns="ood_dset",
         index="ood_col",
-        values="auroc",
+        values="auroc_w_ci",
     )
-    df_metrics_by_ood_dset = df_metrics_by_ood_dset.round(2)
 
     # Save table
-    save_path = os.path.join(constants.DIR_FINDINGS, "table_1.csv")
+    save_path = os.path.join(constants.DIR_FINDINGS, f"table_1-{id_dset}.csv")
     col_order = ["Held-Out Dataset", "Held-Out Class w/ Overlap", "Held-Out Class w/o Overlap", "Misclassified"]
     df_metrics_by_ood_dset.loc[OOD_COLS, col_order].to_csv(save_path)
+
+    # TODO: Plot bar plot
+    df_metrics["ood_col_cleaned"] = df_metrics["ood_col"].str.split("-").str[1]
+    df_metrics["ood_col_cleaned"] = df_metrics["ood_col_cleaned"].map(
+        lambda x: x.upper() if len(x) <= 5 else x.capitalize()
+    )
+    viz_utils.set_theme(tick_scale=3, figsize=(30, 10))
+    viz_utils.catplot(
+        df=df_metrics,
+        plot_type="grouped_bar_with_ci",
+        x="ood_col_cleaned", y="auroc", yerr_low="ci_low", yerr_high="ci_high",
+        hue="ood_dset", capsize=8,
+        xlabel="", ylabel="AUROC",
+        horizontal_lines=[0.5],
+        y_lim=[0, 1],
+        legend=True,
+        horizontal_legend=True,
+        save_dir=constants.DIR_FINDINGS,
+        save_fname=f"figure_1-{id_dset}.svg",
+    )
+
+
+def bootstrap_auroc(
+        id_scores, ood_scores,
+        paired=False,
+        n_bootstrap=1000,
+        alpha=0.05,
+        method="BCa",
+        rng=None,
+    ):
+    """
+    Bootstrap AUROC computation
+
+    Parameters
+    ----------
+    id_scores : np.ndarray
+        ID scores
+    ood_scores : np.ndarray
+        OOD scores
+    paired : bool, optional
+        If True, sample ID and OOD scores in pairs, by default False
+    n_bootstrap : int, optional
+        Number of bootstrap samples, by default 1000
+    alpha : float, optional
+        Significance level, by default 0.05
+    method : str, optional
+        Bootstrap method, by default "BCa"
+    rng : np.random.Generator, optional
+        Random Generator, by default None
+
+    Returns
+    -------
+    dict
+        Contains bootstrapped AUROC
+    """
+    curr_row = {
+        "auroc": np.nan,
+        "ci_low": np.nan,
+        "ci_high": np.nan,
+    }
+    try:
+        res = bootstrap(
+            (id_scores, ood_scores),
+            compute_auroc,
+            n_resamples=n_bootstrap,
+            confidence_level=1-alpha,
+            method=method,
+            random_state=rng,
+            paired=paired,
+        )
+        curr_row["auroc"] = compute_auroc(id_scores, ood_scores)
+        curr_row["ci_low"] = res.confidence_interval.low
+        curr_row["ci_high"] = res.confidence_interval.high
+    except Exception as e:
+        print(f"Bootstrapping AUROC Failed: {e}")
+    finally:
+        return curr_row
 
 
 ################################################################################
@@ -758,7 +845,7 @@ def create_paper_results_by_method(exp_names=None, ood_col="ood-mls"):
     create_figure_3(save_dir=save_dir, ood_col=ood_col)
 
 
-def create_table_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
+def DEPRECATED_create_table_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
     # Default arguments
     exp_names = exp_names or [
         "exp_adult_knee-baseline-aug",
@@ -791,7 +878,7 @@ def create_table_1(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
             df_metrics.to_csv(save_path)
 
 
-def create_table_3(save_dir=constants.DIR_FINDINGS, **kwargs):
+def DEPRECATED_create_table_3(save_dir=constants.DIR_FINDINGS, **kwargs):
     """
     Stratify OOD detection by condition severity.
 
@@ -838,7 +925,7 @@ def create_table_3(save_dir=constants.DIR_FINDINGS, **kwargs):
     return df_accum
 
 
-def create_table_4(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
+def DEPRECATED_create_table_4(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
     """
     Check impact of OOD detection on inlier distribution.
 
@@ -876,7 +963,7 @@ def create_table_4(exp_names=None, save_dir=constants.DIR_FINDINGS, **kwargs):
     return df_accum
 
 
-def create_figure_2(save_dir=constants.DIR_FINDINGS, **kwargs):
+def DEPRECATED_create_figure_2(save_dir=constants.DIR_FINDINGS, **kwargs):
     # Prepare figure
     viz_utils.set_theme(tick_scale=2.3, figsize=(35, 10), style="white")
     fig, axs = plt.subplots(1, 3)
@@ -893,7 +980,7 @@ def create_figure_2(save_dir=constants.DIR_FINDINGS, **kwargs):
     plt.close()
 
 
-def create_figure_3(save_dir=constants.DIR_FINDINGS, **kwargs):
+def DEPRECATED_create_figure_3(save_dir=constants.DIR_FINDINGS, **kwargs):
     # Prepare figure
     viz_utils.set_theme(tick_scale=2.3, figsize=(35, 10), style="whitegrid")
     fig, axs = plt.subplots(1, 3)
@@ -2228,7 +2315,7 @@ def compute_all_ood_metrics(
 
     # 2. FNR @ 100% TNR
     if "fnr100tnr" in metrics:
-        curr_metrics.update(compute_fnr100tnr(scores_in, scores_out))
+        curr_metrics["fnr100tnr"] = compute_fnr100tnr(scores_in, scores_out)
 
     # Append suffix if provided
     if key_suffix:
@@ -2254,13 +2341,33 @@ def compute_fnr100tnr(scores_in, scores_out):
 
     Returns
     -------
-    dict
-        Mapping of "fnr100tnr" to value
+    float
+        Contains FNR at 100 TPR
     """
     max_id_score = max(scores_in)
     scores_out = np.array(scores_out)
-    ret = {"fnr100tnr": float((scores_out <= max_id_score).mean())}
-    return ret
+    return float((scores_out <= max_id_score).mean())
+
+
+def compute_auroc(scores_in, scores_out):
+    """
+    Computes AUROC given ID and OOD scores
+
+    Parameters
+    ----------
+    scores_in : array-like
+        ID scores
+    scores_out : array-like
+        OOD scores
+
+    Returns
+    -------
+    float
+        AUROC
+    """
+    scores = np.concatenate([scores_in, scores_out])
+    labels = np.concatenate([[0] * len(scores_in), [1] * len(scores_out)])
+    return skmetrics.roc_auc_score(labels, scores)
 
 
 ################################################################################
@@ -2842,10 +2949,10 @@ def infer_dset(eval_hparams: EvalHparams):
 if __name__ == "__main__":
     Fire({
         "main": EvalHparams,
-        "create_paper_results": create_paper_results_by_method,
+        # "create_paper_results": create_paper_results_by_method,
         "create_table_1": create_table_1,
-        "create_table_3": create_table_3,
-        "create_table_4": create_table_4,
-        "create_figure_2": create_figure_2,
-        "create_figure_3": create_figure_3,
+        # "create_table_3": create_table_3,
+        # "create_table_4": create_table_4,
+        # "create_figure_2": create_figure_2,
+        # "create_figure_3": create_figure_3,
     })
